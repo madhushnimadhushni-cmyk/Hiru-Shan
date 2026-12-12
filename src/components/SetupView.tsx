@@ -45,19 +45,13 @@ export function SetupView({ onToast }: SetupViewProps) {
     onToast(`නව Room කේතය: ${nextRoomId}`);
   };
 
-  const handleWhatsAppShare = () => {
-    const text = encodeURIComponent(`මෙම Link එක Open කරන්න: ${hostInviteUrl}`);
-    window.location.href = `intent://send?text=${text}#Intent;scheme=whatsapp;package=com.whatsapp;end`;
-  };
-
-  const handleMessengerShare = async () => {
+  const shareViaAndroidSheet = async (label: string) => {
     const message = `මෙම Link එක Open කරන්න: ${hostInviteUrl}`;
     if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
       try {
         await navigator.share({
-          title: "Host Link",
+          title: "CamGuard Pro Host Link",
           text: message,
-          url: hostInviteUrl,
         });
         return;
       } catch (error) {
@@ -67,15 +61,14 @@ export function SetupView({ onToast }: SetupViewProps) {
     const copied = await copyText(message);
     onToast(
       copied
-        ? "Link එක Copy කළා. Messenger එකට Paste කරන්න."
+        ? `Link එක Copy කළා! දැන් ${label} වෙත Paste කරන්න.`
         : "Link එක Copy කළ නොහැකි වුණා"
     );
   };
 
-  const handleSmsShare = () => {
-    const text = encodeURIComponent(`මෙම Link එක Open කරන්න: ${hostInviteUrl}`);
-    window.location.href = `intent:?body=${text}#Intent;scheme=smsto;end`;
-  };
+  const handleWhatsAppShare = () => void shareViaAndroidSheet("WhatsApp");
+  const handleMessengerShare = () => void shareViaAndroidSheet("Messenger");
+  const handleSmsShare = () => void shareViaAndroidSheet("SMS");
 
   const handleCopyLink = async () => {
     const copied = await copyText(hostInviteUrl);
@@ -146,7 +139,7 @@ export function SetupView({ onToast }: SetupViewProps) {
                 id="bgVideoUrl"
                 type="url"
                 inputMode="url"
-                placeholder="https://example.com/video.mp4"
+                placeholder="https://example.com"
                 value={videoUrl}
                 onChange={(e) => setVideoUrl(e.target.value)}
                 className="min-h-[48px] w-full rounded-xl border border-white/12 bg-[#070b14] px-4 py-3 text-base text-slate-50 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
