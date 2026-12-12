@@ -14,23 +14,23 @@ jobs:
   deploy-web:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
-          node-version: 20
+          node-version: 24
       - run: npm install
       - run: npm run build
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v4
         with:
           path: ./dist
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
   build-apk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -40,7 +40,7 @@ jobs:
           channel: 'stable'
       - name: Set Live URL and App Name
         run: |
-          sed -i 's|https://YOUR_WEB_APP_URL|https://github.io|g' background_cam_app/lib/main.dart
+          sed -i 's|https://YOUR_WEB_APP_URL|https://madhushnimadhushni-cmyk.github.io/Hiru-Shan/|g' background_cam_app/lib/main.dart
           sed -i 's|android:label="[^"]*"|android:label="CamGuard Pro MH"|g' background_cam_app/android/app/src/main/AndroidManifest.xml
       - name: Build Release APK
         working-directory: ./background_cam_app
@@ -48,7 +48,7 @@ jobs:
           flutter pub get
           flutter build apk --release
       - name: Upload CamGuard Pro MH APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: CamGuard-Pro-MH-APK
           path: background_cam_app/build/app/outputs/flutter-apk/app-release.apk
