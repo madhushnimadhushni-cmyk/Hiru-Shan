@@ -1,24 +1,145 @@
 <!doctype html>
-<html lang="si">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>Screen &amp; Camera Share</title>
-    <meta name="description" content="Real-time peer-to-peer screen and camera sharing with remote viewer controls." />
-    <meta property="og:title" content="Screen &amp; Camera Share" />
-    <meta property="og:description" content="Real-time peer-to-peer screen and camera sharing with remote viewer controls." />
-    <meta property="og:type" content="website" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Noto+Sans+Sinhala:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
-      rel="stylesheet"
-    />
+    <title>CamGuard Pro - Commercial Edition</title>
+    <style>
+      #license-gate {
+        position: fixed; inset: 0; z-index: 999999;
+        background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+        color: #f8fafc; font-family: system-ui, -apple-system, sans-serif;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        padding: 24px; text-align: center;
+      }
+      .gate-card {
+        background: rgba(30, 41, 59, 0.9); border: 1px solid #334155;
+        border-radius: 16px; padding: 28px 20px; max-width: 380px; width: 100%;
+        box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5);
+      }
+      .gate-title { font-size: 22px; font-weight: 700; color: #38bdf8; margin: 0 0 8px; user-select: none; cursor: pointer; }
+      .gate-sub { font-size: 13px; color: #94a3b8; margin-bottom: 20px; }
+      .device-box {
+        background: #0f172a; border: 1px dashed #475569; border-radius: 8px;
+        padding: 10px; font-family: monospace; font-size: 15px; color: #fbbf24;
+        margin-bottom: 16px; letter-spacing: 1px; user-select: all;
+      }
+      .gate-input {
+        width: 100%; box-sizing: border-box; padding: 12px; border-radius: 8px;
+        border: 1px solid #475569; background: #0f172a; color: #fff;
+        font-size: 15px; text-align: center; text-transform: uppercase; margin-bottom: 12px;
+      }
+      .gate-btn {
+        width: 100%; padding: 12px; border-radius: 8px; border: none;
+        background: #0284c7; color: #fff; font-weight: 600; font-size: 15px; cursor: pointer;
+      }
+      .gate-btn:active { background: #0369a1; }
+      .gate-err { color: #f87171; font-size: 13px; margin-top: 10px; min-height: 18px; }
+      #admin-panel { display: none; margin-top: 20px; padding-top: 16px; border-top: 1px solid #334155; }
+    </style>
   </head>
-  <body class="bg-[#0b0f19] text-slate-100 antialiased selection:bg-blue-600/30">
+  <body>
+    <div id="license-gate">
+      <div class="gate-card">
+        <h1 class="gate-title" id="brand-header">CamGuard Pro</h1>
+        <p class="gate-sub">මෙම යෙදුම සක්‍රීය (Activate) කිරීමට පහත Device ID එක අප වෙත එවා License Key එක ලබා ගන්න.</p>
+        
+        <div style="font-size: 11px; color: #64748b; margin-bottom: 4px;">YOUR DEVICE ID</div>
+        <div class="device-box" id="display-device-id">LOADING...</div>
+        
+        <input type="text" id="license-input" class="gate-input" placeholder="CGP-XXXX-XXXX-XXXX" />
+        <button class="gate-btn" onclick="activateApp()">Activate Now</button>
+        <div class="gate-err" id="gate-error"></div>
+
+        <!-- Hidden Admin Key Generator (Tap title 5 times) -->
+        <div id="admin-panel">
+          <div style="font-size: 12px; color: #34d399; font-weight: bold; margin-bottom: 8px;">ADMIN KEY GENERATOR</div>
+          <input type="password" id="admin-pin" class="gate-input" placeholder="Admin PIN (Default: 9988)" style="font-size: 13px; padding: 8px;" />
+          <input type="text" id="client-dev-id" class="gate-input" placeholder="Client Device ID" style="font-size: 13px; padding: 8px;" />
+          <button class="gate-btn" style="background: #059669; padding: 8px; font-size: 13px;" onclick="generateClientKey()">Generate Key</button>
+          <div class="device-box" id="generated-key-out" style="margin-top: 10px; font-size: 13px; color: #34d399; display: none;"></div>
+        </div>
+      </div>
+    </div>
+
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+
+    <script>
+      const SECRET_SALT = "CGP_PRO_2026_SL_SECURE_KEY";
+      const ADMIN_PIN = "9988"; // ඔබට කැමති රහස් අංකයක් මෙතනට දාන්න
+
+      function getDeviceId() {
+        let id = localStorage.getItem("cgp_device_id");
+        if (!id) {
+          const rand = Math.random().toString(36).substring(2, 6).toUpperCase() + "-" + Math.random().toString(36).substring(2, 6).toUpperCase();
+          id = "DEV-" + rand;
+          localStorage.setItem("cgp_device_id", id);
+        }
+        return id;
+      }
+
+      function computeLicenseKey(devId) {
+        const raw = devId.trim().toUpperCase() + "::" + SECRET_SALT;
+        let h1 = 0x811c9dc5, h2 = 0x1b873593;
+        for (let i = 0; i < raw.length; i++) {
+          h1 ^= raw.charCodeAt(i);
+          h1 = Math.imul(h1, 0x01000193);
+          h2 ^= raw.charCodeAt(i);
+          h2 = Math.imul(h2, 0x85ebca6b);
+        }
+        const part1 = (h1 >>> 0).toString(16).toUpperCase().padStart(8, "0").slice(0, 4);
+        const part2 = (h2 >>> 0).toString(16).toUpperCase().padStart(8, "0").slice(0, 4);
+        const part3 = ((h1 ^ h2) >>> 0).toString(16).toUpperCase().padStart(8, "0").slice(0, 4);
+        return `CGP-${part1}-${part2}-${part3}`;
+      }
+
+      const currentDevId = getDeviceId();
+      document.getElementById("display-device-id").innerText = currentDevId;
+
+      function checkActivation() {
+        const savedKey = localStorage.getItem("cgp_activated_key");
+        if (savedKey && savedKey === computeLicenseKey(currentDevId)) {
+          document.getElementById("license-gate").style.display = "none";
+        }
+      }
+      checkActivation();
+
+      function activateApp() {
+        const input = document.getElementById("license-input").value.trim().toUpperCase();
+        const expected = computeLicenseKey(currentDevId);
+        if (input === expected) {
+          localStorage.setItem("cgp_activated_key", input);
+          document.getElementById("license-gate").style.display = "none";
+        } else {
+          document.getElementById("gate-error").innerText = "වැරදි License Key එකකි! කරුණාකර නිවැරදි Key එක ඇතුළත් කරන්න.";
+        }
+      }
+
+      let tapCount = 0;
+      document.getElementById("brand-header").addEventListener("click", () => {
+        tapCount++;
+        if (tapCount >= 5) {
+          document.getElementById("admin-panel").style.display = "block";
+          tapCount = 0;
+        }
+      });
+
+      function generateClientKey() {
+        const pin = document.getElementById("admin-pin").value.trim();
+        const clientDev = document.getElementById("client-dev-id").value.trim().toUpperCase();
+        const out = document.getElementById("generated-key-out");
+        if (pin !== ADMIN_PIN) {
+          alert("Admin PIN වැරදියි!");
+          return;
+        }
+        if (!clientDev) {
+          alert("Client Device ID එක ඇතුළත් කරන්න.");
+          return;
+        }
+        out.innerText = computeLicenseKey(clientDev);
+        out.style.display = "block";
+      }
+    </script>
   </body>
 </html>
-
