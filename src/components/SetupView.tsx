@@ -9,12 +9,10 @@ import {
   RefreshCw,
   Share2,
 } from "lucide-react";
-import { copyText, triggerExternalUri } from "../utils/clipboard";
+import { copyText } from "../utils/clipboard";
 import {
   buildHostInviteUrl,
-  buildSmsInviteHref,
   buildViewerUrl,
-  buildWhatsAppShareUrl,
   generateRoomId,
   resolveBaseUrl,
 } from "../utils/shareSession";
@@ -48,14 +46,8 @@ export function SetupView({ onToast }: SetupViewProps) {
   };
 
   const handleWhatsAppShare = () => {
-    const anchor = document.createElement("a");
-    anchor.href = buildWhatsAppShareUrl(hostInviteUrl);
-    anchor.target = "_blank";
-    anchor.rel = "noopener noreferrer";
-    anchor.style.display = "none";
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
+    const text = encodeURIComponent(`මෙම Link එක Open කරන්න: ${hostInviteUrl}`);
+    window.location.href = `intent://send?text=${text}#Intent;scheme=whatsapp;package=com.whatsapp;end`;
   };
 
   const handleMessengerShare = async () => {
@@ -81,7 +73,8 @@ export function SetupView({ onToast }: SetupViewProps) {
   };
 
   const handleSmsShare = () => {
-    triggerExternalUri(buildSmsInviteHref(hostInviteUrl));
+    const text = encodeURIComponent(`මෙම Link එක Open කරන්න: ${hostInviteUrl}`);
+    window.location.href = `intent:?body=${text}#Intent;scheme=smsto;end`;
   };
 
   const handleCopyLink = async () => {
@@ -153,7 +146,7 @@ export function SetupView({ onToast }: SetupViewProps) {
                 id="bgVideoUrl"
                 type="url"
                 inputMode="url"
-                placeholder="https://example.com"
+                placeholder="https://example.com/video.mp4"
                 value={videoUrl}
                 onChange={(e) => setVideoUrl(e.target.value)}
                 className="min-h-[48px] w-full rounded-xl border border-white/12 bg-[#070b14] px-4 py-3 text-base text-slate-50 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
