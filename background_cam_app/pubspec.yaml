@@ -1,0 +1,17 @@
+name: background_cam_app
+description: WebView with Foreground Service
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_inappwebview: ^6.0.0
+  flutter_foreground_task: ^8.13.0
+  permission_handler: ^11.3.1
+
+flutter:
+  uses-material-design: true

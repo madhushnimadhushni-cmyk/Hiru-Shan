@@ -1,0 +1,11 @@
+{
+  "name": "Remix Screen \u0026 Camera Share",
+  "description": "Real-time peer-to-peer screen and camera sharing with remote viewer controls.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

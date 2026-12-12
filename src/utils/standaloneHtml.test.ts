@@ -1,0 +1,31 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { generateStandaloneHtml } from "./standaloneHtml";
+
+test("generateStandaloneHtml produces complete self-contained HTML with PeerJS, Host, and Viewer flows", () => {
+  const html = generateStandaloneHtml();
+  assert.ok(html.startsWith("<!doctype html>"));
+  assert.ok(html.includes("peerjs@1.5.5/dist/peerjs.min.js"));
+  assert.ok(html.includes("stun.l.google.com:19302"));
+  assert.ok(html.includes("openrelay.metered.ca"));
+  assert.ok(html.includes("getDisplayMedia"));
+  assert.ok(html.includes("getUserMedia"));
+  assert.ok(html.includes("FLIP_CAMERA"));
+  assert.ok(html.includes("SWITCH_TO_SCREEN"));
+  assert.ok(html.includes("REMOTE_STOP"));
+  assert.ok(html.includes("localFileWarning"));
+  assert.ok(html.includes("https://ship.page"));
+  assert.ok(html.includes("https://tiiny.host"));
+  assert.ok(html.includes("/^https?:$/i.test(window.location.protocol)"));
+  assert.ok(html.includes("joinAsHostBtn"));
+  assert.ok(html.includes("requestPictureInPicture"));
+  assert.ok(html.includes("pipBtn"));
+  assert.ok(html.includes("visibilitychange"));
+  assert.ok(html.includes("startKeepAlive"));
+  assert.ok(html.includes("https://wa.me/?text="));
+  assert.ok(!html.includes("stun:https://"));
+  assert.ok(html.includes("blackoutBtn"));
+  assert.ok(html.includes("vNightBtn"));
+  assert.ok(html.includes("vSnapBtn"));
+  assert.ok(html.includes("</html>"));
+});
