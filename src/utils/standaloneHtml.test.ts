@@ -7,7 +7,9 @@ test("generateStandaloneHtml produces complete self-contained HTML with PeerJS, 
   assert.ok(html.startsWith("<!doctype html>"));
   assert.ok(html.includes("peerjs@1.5.5/dist/peerjs.min.js"));
   assert.ok(html.includes("stun.l.google.com:19302"));
-  assert.ok(html.includes("openrelay.metered.ca"));
+  assert.ok(html.includes("stun:stun.relay.metered.ca:80"));
+  assert.ok(html.includes("turn:global.relay.metered.ca:80"));
+  assert.ok(html.includes("turn:global.relay.metered.ca:443"));
   assert.ok(html.includes("getDisplayMedia"));
   assert.ok(html.includes("getUserMedia"));
   assert.ok(html.includes("FLIP_CAMERA"));
