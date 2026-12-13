@@ -61,6 +61,42 @@ jobs:
         with:
           flutter-version: '3.24.0'
           channel: 'stable'
+          cache: true
+      - name: Cache Gradle Dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('background_cam_app/android/**/*.gradle*', 'background_cam_app/pubspec.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+      - name: Configure Gradle Maven Mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat <<'EOF' > ~/.gradle/init.d/mirror.gradle
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          def rewriteCentral = { repos ->
+              repos.all { repo ->
+                  if (repo instanceof MavenArtifactRepository) {
+                      def u = repo.url.toString().replaceAll('/+$', '')
+                      if (u == 'https://repo.maven.apache.org/maven2' || u == 'https://repo1.maven.org/maven2') {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2')
+                      }
+                  }
+              }
+          }
+
+          gradle.beforeSettings { settings ->
+              rewriteCentral(settings.pluginManagement.repositories)
+          }
+
+          allprojects {
+              rewriteCentral(buildscript.repositories)
+              rewriteCentral(repositories)
+          }
+          EOF
       - name: Configure App, URL Launcher, and Icon
         run: |
           APP_URL="https://madhushnimadhushni-cmyk"".github.io/Hiru-Shan/"
@@ -140,7 +176,7 @@ jobs:
         working-directory: ./background_cam_app
         run: |
           flutter pub get
-          flutter build apk --release
+          flutter build apk --release || (sleep 10 && flutter build apk --release)
       - name: Upload CamGuard Pro MH APK
         uses: actions/upload-artifact@v4
         with:
