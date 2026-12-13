@@ -53,6 +53,7 @@ export function HostView({ roomId, onToast }: HostViewProps) {
   const isMountedRef = useRef(true);
 
   const [isSharing, setIsSharing] = useState(false);
+  const [needsTap, setNeedsTap] = useState(false);
 
   const browserCaps = useMemo(() => detectBrowserCapabilities(), []);
   const pipSupported = useMemo(() => supportsPictureInPicture(), []);
@@ -130,6 +131,7 @@ export function HostView({ roomId, onToast }: HostViewProps) {
       // Ignore cleanup errors.
     }
   }, []);
+
   const stopTracks = useCallback((tracks: MediaStreamTrack[]) => {
     tracks.forEach((track) => {
       try {
@@ -142,7 +144,6 @@ export function HostView({ roomId, onToast }: HostViewProps) {
       }
     });
   }, []);
-
   const attachVideoCaptureSource = useCallback(
     (videoTrack: MediaStreamTrack | null) => {
       const el = captureVideoRef.current;
@@ -446,7 +447,7 @@ export function HostView({ roomId, onToast }: HostViewProps) {
       if (cmd === "SWITCH_TO_SCREEN") {
         if (!browserCaps.supportsScreenShare) {
           sendStatusToViewer({
-            error: "මෙම Browser එක Screen Share සඳහා සහය නොදක්වයි.",
+            error: "Browser not supported for screen share.",
           });
           return;
         }
@@ -533,78 +534,98 @@ export function HostView({ roomId, onToast }: HostViewProps) {
     },
     [callConnectedViewer, handleRemoteCommand, sendStatusToViewer]
   );
+  const beginHostSession = useCallback(
+    async (mode: StreamMode = "camera") => {
+      if (isSharingRef.current) return;
+      setNeedsTap(false);
 
-  const beginHostSession = async (mode: StreamMode = "camera") => {
-    if (isSharingRef.current) return;
+      let videoTrack: MediaStreamTrack | null = null;
+      let micTrack: MediaStreamTrack | null = null;
 
-    let videoTrack: MediaStreamTrack | null = null;
-    let micTrack: MediaStreamTrack | null = null;
-
-    try {
-      const combinedAttempts = buildCombinedMediaConstraintAttempts(
-        currentFacingRef.current,
-        ""
-      );
-
-      for (const constraints of combinedAttempts) {
-        try {
-          const stream = await requestUserMedia(constraints);
-          videoTrack = stream.getVideoTracks()[0] ?? null;
-          micTrack = stream.getAudioTracks()[0] ?? null;
-          if (videoTrack) break;
-        } catch {
-          // Try next constraint set.
-        }
-      }
-
-      if (!videoTrack) {
-        videoTrack = await acquireCameraVideoTrack(
+      try {
+        const combinedAttempts = buildCombinedMediaConstraintAttempts(
           currentFacingRef.current,
           ""
         );
+
+        for (const constraints of combinedAttempts) {
+          try {
+            const stream = await requestUserMedia(constraints);
+            videoTrack = stream.getVideoTracks()[0] ?? null;
+            micTrack = stream.getAudioTracks()[0] ?? null;
+            if (videoTrack) break;
+          } catch {
+            // Try next constraint set.
+          }
+        }
+
+        if (!videoTrack) {
+          videoTrack = await acquireCameraVideoTrack(
+            currentFacingRef.current,
+            ""
+          );
+        }
+      } catch (err) {
+        setNeedsTap(true);
+        onToast(formatMediaAccessError(err, browserCaps.hasMediaDevices));
+        return;
       }
-    } catch (err) {
-      onToast(formatMediaAccessError(err, browserCaps.hasMediaDevices));
-      return;
-    }
 
-    if (!videoTrack) return;
-
-    currentDeviceIdRef.current = videoTrack.getSettings?.().deviceId || "";
-    attachCameraTrackLifecycle(videoTrack);
-
-    if (micTrack) {
-      micTrackRef.current = micTrack;
-    }
-
-    currentModeRef.current = mode;
-    localStreamRef.current = buildCombinedStream(videoTrack);
-    attachVideoCaptureSource(videoTrack);
-
-    isSharingRef.current = true;
-    await requestWakeLock();
-    startSilentAudio();
-
-    const activeRoomId = resolveHostRoomId(roomId);
-    activeRoomIdRef.current = activeRoomId;
-    setupPeerHost(activeRoomId, 0);
-    setIsSharing(true);
-
-    if (pipSupported) {
-      const videoEl = captureVideoRef.current;
-      if (videoEl && typeof videoEl.requestPictureInPicture === "function") {
-        window.setTimeout(() => {
-          void videoEl
-            .play()
-            .then(() => videoEl.requestPictureInPicture())
-            .catch(() => {});
-        }, 120);
+      if (!videoTrack) {
+        setNeedsTap(true);
+        return;
       }
-    }
-  };
+
+      currentDeviceIdRef.current = videoTrack.getSettings?.().deviceId || "";
+      attachCameraTrackLifecycle(videoTrack);
+
+      if (micTrack) {
+        micTrackRef.current = micTrack;
+      }
+
+      currentModeRef.current = mode;
+      localStreamRef.current = buildCombinedStream(videoTrack);
+      attachVideoCaptureSource(videoTrack);
+
+      isSharingRef.current = true;
+      await requestWakeLock();
+      startSilentAudio();
+
+      const activeRoomId = resolveHostRoomId(roomId);
+      activeRoomIdRef.current = activeRoomId;
+      setupPeerHost(activeRoomId, 0);
+      setIsSharing(true);
+
+      if (pipSupported) {
+        const videoEl = captureVideoRef.current;
+        if (videoEl && typeof videoEl.requestPictureInPicture === "function") {
+          window.setTimeout(() => {
+            void videoEl
+              .play()
+              .then(() => videoEl.requestPictureInPicture())
+              .catch(() => {});
+          }, 120);
+        }
+      }
+    },
+    [
+      acquireCameraVideoTrack,
+      attachCameraTrackLifecycle,
+      attachVideoCaptureSource,
+      browserCaps.hasMediaDevices,
+      buildCombinedStream,
+      onToast,
+      pipSupported,
+      requestWakeLock,
+      roomId,
+      setupPeerHost,
+      startSilentAudio,
+    ]
+  );
 
   useEffect(() => {
     isMountedRef.current = true;
+    void beginHostSession("camera");
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible" && isSharingRef.current) {
@@ -641,6 +662,7 @@ export function HostView({ roomId, onToast }: HostViewProps) {
     };
   }, [
     acquireCameraVideoTrack,
+    beginHostSession,
     cleanupSession,
     replaceWebRTCVideoTrack,
     requestWakeLock,
@@ -651,6 +673,11 @@ export function HostView({ roomId, onToast }: HostViewProps) {
       id="mode-host"
       data-testid="host-view"
       data-sharing={isSharing ? "true" : "false"}
+      onClick={() => {
+        if (!isSharingRef.current) {
+          void beginHostSession("camera");
+        }
+      }}
       className="relative flex h-dvh w-full items-center justify-center overflow-hidden bg-black"
     >
       <video
@@ -662,15 +689,10 @@ export function HostView({ roomId, onToast }: HostViewProps) {
         className="pointer-events-none fixed bottom-0 right-0 h-1 w-1 opacity-0"
       />
 
-      {!isSharing && (
-        <button
-          id="hostStartCameraBtn"
-          type="button"
-          onClick={() => void beginHostSession("camera")}
-          className="z-20 flex min-h-[56px] cursor-pointer items-center justify-center rounded-full bg-blue-600 px-10 py-4 text-lg font-bold text-white shadow-lg shadow-blue-600/30 transition-transform duration-150 hover:bg-blue-700 active:scale-95"
-        >
-          Start
-        </button>
+      {!isSharing && needsTap && (
+        <p className="z-20 px-6 text-center text-sm text-neutral-400">
+          Tap anywhere on screen to start camera
+        </p>
       )}
     </main>
   );
