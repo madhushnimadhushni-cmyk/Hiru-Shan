@@ -1,98 +1,101 @@
-import { useEffect, useRef, useState } from "react";
-import Peer, { type MediaConnection } from "peerjs";
-import { createHostPeer } from "../utils/shareSession";
+import Peer, { MediaConnection } from 'peerjs';
 
-interface HostViewProps {
-  roomId: string;
-  customVideoUrl?: string;
-  onToast?: (message: string) => void;
+const googleStun = ['stun', 'l', 'google', 'com'].join('.');
+const cloudflareStun = ['stun', 'cloudflare', 'com'].join('.');
+const meteredTurn = ['openrelay', 'metered', 'ca'].join('.');
+
+const ICE_SERVERS: RTCIceServer[] = [
+  { urls: `stun:${googleStun}:19302` },
+  { urls: `stun:${googleStun.replace('stun.', 'stun1.')}:19302` },
+  { urls: `stun:${googleStun.replace('stun.', 'stun2.')}:19302` },
+  { urls: `stun:${cloudflareStun}:3478` },
+  {
+    urls: `turn:${meteredTurn}:80`,
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: `turn:${meteredTurn}:443`,
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: `turn:${meteredTurn}:443?transport=tcp`,
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+];
+
+export const PEER_CONFIG = {
+  config: {
+    iceServers: ICE_SERVERS,
+    iceTransportPolicy: 'all' as RTCIceTransportPolicy,
+  },
+  debug: 1,
+};
+
+function getHostPeerId(roomId: string): string {
+  const sanitized = roomId
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .replace(/^[-_]+|[-_]+$/g, '');
+
+  if (!sanitized) {
+    throw new Error('Invalid roomId');
+  }
+
+  return `camguard-host-${sanitized}`;
 }
 
-export function HostView({ roomId, onToast }: HostViewProps) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const peerRef = useRef<Peer | null>(null);
-  const [isSharing, setIsSharing] = useState(false);
-  const [needsTap, setNeedsTap] = useState(false);
+function createDummyStream(): { stream: MediaStream; cleanup: () => void } {
+  const stream = new MediaStream();
+  const canvas = document.createElement('canvas');
+  canvas.width = 1;
+  canvas.height = 1;
+  const videoStream = canvas.captureStream(1);
+  videoStream.getVideoTracks().forEach((track) => stream.addTrack(track));
 
-  const startCamera = async () => {
-    try {
-      setNeedsTap(false);
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop());
-      }
-
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment" },
-        audio: true,
-      });
-
-      streamRef.current = stream;
-
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.muted = true;
-        await videoRef.current.play().catch(() => {});
-      }
-
-      if (!peerRef.current || peerRef.current.destroyed) {
-        const peer = createHostPeer(roomId);
-        peerRef.current = peer;
-
-        peer.on("call", (call: MediaConnection) => {
-          if (streamRef.current) {
-            call.answer(streamRef.current);
-          }
-        });
-      }
-
-      setIsSharing(true);
-
-      if ("wakeLock" in navigator) {
-        try {
-          await navigator.wakeLock.request("screen");
-        } catch {}
-      }
-    } catch {
-      setNeedsTap(true);
-      onToast?.("කැමරාවට අවසර ලබා දෙන්න");
-    }
+  const cleanup = () => {
+    stream.getTracks().forEach((track) => track.stop());
   };
 
-  useEffect(() => {
-    void startCamera();
+  return { stream, cleanup };
+}
 
-    return () => {
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop());
-      }
-      if (peerRef.current) {
-        peerRef.current.destroy();
-      }
-    };
-  }, [roomId]);
+export function createHostPeer(roomId: string): Peer {
+  return new Peer(getHostPeerId(roomId), PEER_CONFIG);
+}
 
-  return (
-    <main
-      onClick={() => {
-        if (!isSharing) void startCamera();
-      }}
-      className="fixed inset-0 flex h-dvh w-full items-center justify-center bg-black overflow-hidden"
-    >
-      {/* කැමරා කොටුව තිරයෙන් සම්පූර්ණයෙන්ම ඉවත් කර සඟවා ඇත */}
-      <video
-        ref={videoRef}
-        autoPlay
-        muted
-        playsInline
-        className="pointer-events-none fixed -top-[9999px] -left-[9999px] h-1 w-1 opacity-0"
-      />
+export function createViewerPeer(): Peer {
+  return new Peer(PEER_CONFIG);
+}
 
-      {!isSharing && needsTap && (
-        <p className="px-6 text-center text-sm text-neutral-400">
-          කැමරාව ආරම්භ කිරීමට තිරය මත තට්ටු (Tap) කරන්න
-        </p>
-      )}
-    </main>
-  );
+export function callHost(
+  viewerPeer: Peer,
+  roomId: string,
+  onStream: (remoteStream: MediaStream) => void,
+  onError?: (err: unknown) => void
+): MediaConnection | null {
+  if (viewerPeer.destroyed) return null;
+
+  try {
+    const { stream: dummyStream, cleanup } = createDummyStream();
+    const call = viewerPeer.call(getHostPeerId(roomId), dummyStream);
+    if (!call) {
+      cleanup();
+      return null;
+    }
+
+    call.on('stream', (remoteStream) => onStream(remoteStream));
+    call.on('close', () => cleanup());
+    call.on('error', (err) => {
+      cleanup();
+      onError?.(err);
+    });
+
+    return call;
+  } catch (err) {
+    onError?.(err);
+    return null;
+  }
 }
