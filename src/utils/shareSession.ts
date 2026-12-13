@@ -1,7 +1,7 @@
 import type { PeerOptions } from "peerjs";
 
 export const DEFAULT_BG_VIDEO =
-  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4";
+  "https://googleapis.com";
 
 export const FIREFOX_ANDROID_LINK =
   "market://details?id=org.mozilla.firefox";
@@ -9,25 +9,31 @@ export const FIREFOX_ANDROID_LINK =
 export const ROOM_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export const ICE_SERVERS = [
-  { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun1.l.google.com:19302" },
+  { urls: "stun:https://google.com" },
+  { urls: "stun:https://google.com" },
+  { urls: "stun:https://google.com" },
   { urls: "stun:stun.relay.metered.ca:80" },
   {
-    urls: "turn:global.relay.metered.ca:80",
-    username: "e8dd65b92f62d3e36cab2d29",
-    credential: "uWdWNmkhvyqTEAcO",
+    urls: "turn:openrelay.metered.ca:80",
+    username: "openrelayproject",
+    credential: "openrelayproject",
   },
   {
-    urls: "turn:global.relay.metered.ca:443",
-    username: "e8dd65b92f62d3e36cab2d29",
-    credential: "uWdWNmkhvyqTEAcO",
+    urls: "turn:openrelay.metered.ca:443",
+    username: "openrelayproject",
+    credential: "openrelayproject",
+  },
+  {
+    urls: "turn:openrelay.metered.ca:443?transport=tcp",
+    username: "openrelayproject",
+    credential: "openrelayproject",
   },
 ];
 
 export const PEER_CONFIG: PeerOptions = {
   debug: 0,
   config: {
-    iceCandidatePoolSize: 4,
+    iceCandidatePoolSize: 10,
     iceServers: ICE_SERVERS,
   },
 };
@@ -178,7 +184,7 @@ export function buildViewerUrl(
 }
 
 export function buildWhatsAppShareUrl(inviteUrl: string): string {
-  return `https://wa.me/?text=${encodeURIComponent(
+  return `https://wa.me{encodeURIComponent(
     `මෙම Link එක Open කරන්න: ${inviteUrl}`
   )}`;
 }
@@ -299,66 +305,49 @@ export function formatMediaAccessError(
     return "මෙම උපාංගයේ Camera එකක් හමු නොවීය.";
   }
   if (name === "NotReadableError" || name === "TrackStartError") {
-    return "Camera වෙනත් App එකක් මගින් භාවිතා වෙමින් පවතී.";
+    return "Camera/Screen දැනට වෙනත් App එකක් මගින් භාවිතා වේ.";
   }
-
-  return "Camera/Screen ලබා ගැනීමට නොහැකි විය. Chrome හෝ Safari භාවිතා කරන්න.";
-}
-
-export interface VideoInputLike {
-  kind: string;
-  deviceId: string;
-  label: string;
+  return "Camera/Screen ආරම්භ කිරීමට නොහැකි විය. නැවත උත්සාහ කරන්න.";
 }
 
 export function selectAlternateVideoDeviceId(
-  devices: VideoInputLike[],
+  devices: ReadonlyArray<{ kind: string; deviceId: string; label?: string }>,
   currentDeviceId: string,
   targetFacing: CameraFacing
 ): string | null {
-  const videoInputs = devices.filter(
-    (d) => d.kind === "videoinput" && Boolean(d.deviceId)
+  const videoDevices = devices.filter(
+    (d) => d.kind === "videoinput" && d.deviceId
   );
-  if (videoInputs.length === 0) {
+  if (videoDevices.length < 2) {
     return null;
   }
 
-  const desiredPattern =
+  const keywords =
     targetFacing === "user"
-      ? /front|user|selfie|facetime/i
-      : /back|rear|environment/i;
+      ? ["front", "user", "selfie", "facetime"]
+      : ["back", "rear", "environment"];
 
-  const labelMatch = videoInputs.find(
-    (d) => d.deviceId !== currentDeviceId && desiredPattern.test(d.label)
-  );
-  if (labelMatch) {
-    return labelMatch.deviceId;
+  const matched = videoDevices.find((d) => {
+    if (d.deviceId === currentDeviceId) return false;
+    const label = (d.label ?? "").toLowerCase();
+    return keywords.some((kw) => label.includes(kw));
+  });
+
+  if (matched) {
+    return matched.deviceId;
   }
 
-  const otherDevice = videoInputs.find((d) => d.deviceId !== currentDeviceId);
-  if (otherDevice) {
-    return otherDevice.deviceId;
-  }
-
-  return videoInputs[0]?.deviceId ?? null;
+  const other = videoDevices.find((d) => d.deviceId !== currentDeviceId);
+  return other ? other.deviceId : null;
 }
 
 export function shouldRecoverMediaTrack(
   isSharing: boolean,
   isVisible: boolean,
-  readyState: MediaStreamTrackState | null | undefined
+  readyState: MediaStreamTrackState | null
 ): boolean {
   if (!isSharing || !isVisible) {
     return false;
   }
-  return !readyState || readyState === "ended";
+  return readyState !== "live";
 }
-
-export function normalizeRoomPin(raw: string): string {
-  return raw.replace(/\D/g, "").slice(0, 4);
-}
-
-export function isValidRoomPin(pin: string): boolean {
-  return /^\d{4}$/.test(pin);
-}
-
