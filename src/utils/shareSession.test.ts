@@ -17,6 +17,7 @@ import {
   normalizeCustomBaseUrl,
   parseAppRoute,
   PEER_CONFIG,
+  probeRelayAvailability,
   resolveBaseUrl,
   resolveHostRoomId,
   ROOM_ID_ALPHABET,
@@ -270,5 +271,33 @@ test("normalizeCustomBaseUrl and direct=1 route mode work for external static ho
     roomId: "K7M2P9",
     direct: true,
   });
+});
+
+test("probeRelayAvailability returns true only for healthy JSON /api/health and false on static HTML or 404", async () => {
+  const okFetch = (async () =>
+    new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })) as unknown as typeof fetch;
+  assert.equal(await probeRelayAvailability(okFetch), true);
+
+  const staticHtmlFetch = (async () =>
+    new Response("<!doctype html><html></html>", {
+      status: 200,
+      headers: { "content-type": "text/html" },
+    })) as unknown as typeof fetch;
+  assert.equal(await probeRelayAvailability(staticHtmlFetch), false);
+
+  const notFoundFetch = (async () =>
+    new Response("Not Found", {
+      status: 404,
+      headers: { "content-type": "text/plain" },
+    })) as unknown as typeof fetch;
+  assert.equal(await probeRelayAvailability(notFoundFetch), false);
+
+  const throwingFetch = (async () => {
+    throw new Error("Offline");
+  }) as unknown as typeof fetch;
+  assert.equal(await probeRelayAvailability(throwingFetch), false);
 });
 

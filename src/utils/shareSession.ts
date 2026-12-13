@@ -18,7 +18,17 @@ export const ICE_SERVERS = [
     credential: "uWdWNmkhvyqTEAcO",
   },
   {
+    urls: "turn:global.relay.metered.ca:80?transport=tcp",
+    username: "e8dd65b92f62d3e36cab2d29",
+    credential: "uWdWNmkhvyqTEAcO",
+  },
+  {
     urls: "turn:global.relay.metered.ca:443",
+    username: "e8dd65b92f62d3e36cab2d29",
+    credential: "uWdWNmkhvyqTEAcO",
+  },
+  {
+    urls: "turns:global.relay.metered.ca:443?transport=tcp",
     username: "e8dd65b92f62d3e36cab2d29",
     credential: "uWdWNmkhvyqTEAcO",
   },
@@ -360,4 +370,38 @@ export function normalizeRoomPin(raw: string): string {
 
 export function isValidRoomPin(pin: string): boolean {
   return /^\d{4}$/.test(pin);
+}
+
+export async function probeRelayAvailability(
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = 2500
+): Promise<boolean> {
+  if (typeof fetchImpl !== "function") {
+    return false;
+  }
+  const controller =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer =
+    controller && typeof setTimeout === "function"
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : null;
+  try {
+    const res = await fetchImpl("/api/health", {
+      cache: "no-store",
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!res.ok) return false;
+    const contentType = res.headers.get("content-type") ?? "";
+    if (!contentType.toLowerCase().includes("application/json")) {
+      return false;
+    }
+    const data = (await res.json()) as { ok?: unknown };
+    return data?.ok === true;
+  } catch {
+    return false;
+  } finally {
+    if (timer !== null && typeof clearTimeout === "function") {
+      clearTimeout(timer);
+    }
+  }
 }

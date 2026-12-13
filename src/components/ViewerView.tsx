@@ -7,6 +7,7 @@ import {
   isHostStatusPayload,
   isValidPeerId,
   PEER_CONFIG,
+  probeRelayAvailability,
   type CameraFacing,
   type RemoteCommand,
   type StreamMode,
@@ -40,12 +41,14 @@ export function ViewerView({
 
   const retryTimerRef = useRef<number | null>(null);
   const connectWatchdogRef = useRef<number | null>(null);
+  const callRequestTimerRef = useRef<number | null>(null);
   const stopTimerRef = useRef<number | null>(null);
+  const fallbackMediaStreamRef = useRef<MediaStream | null>(null);
+  const relayAvailableRef = useRef<boolean | null>(null);
 
   const hostModeRef = useRef<StreamMode>("camera");
   const hostFacingRef = useRef<CameraFacing>("environment");
   const hostPeerIdRef = useRef<string | null>(null);
-  const peerRetryCountRef = useRef(0);
   const hasWebRtcStreamRef = useRef(false);
   const hasRelayActiveRef = useRef(false);
   const isAudioMutedRef = useRef(false);
@@ -70,6 +73,10 @@ export function ViewerView({
     if (connectWatchdogRef.current !== null) {
       window.clearTimeout(connectWatchdogRef.current);
       connectWatchdogRef.current = null;
+    }
+    if (callRequestTimerRef.current !== null) {
+      window.clearTimeout(callRequestTimerRef.current);
+      callRequestTimerRef.current = null;
     }
     if (stopTimerRef.current !== null) {
       window.clearTimeout(stopTimerRef.current);
@@ -235,7 +242,7 @@ export function ViewerView({
       videoRef.current.srcObject = null;
     }
     hostPeerIdRef.current = null;
-    peerRetryCountRef.current = 0;
+    fallbackMediaStreamRef.current = null;
     hasWebRtcStreamRef.current = false;
     hasRelayActiveRef.current = false;
     setHasWebRtcStream(false);
@@ -246,123 +253,137 @@ export function ViewerView({
 
   useEffect(() => {
     isStoppedRef.current = false;
-    if (directPeer && isValidPeerId(roomId)) {
+    let effectCancelled = false;
+
+    if (isValidPeerId(roomId)) {
       hostPeerIdRef.current = roomId;
     }
 
-    const es = new EventSource(
-      `/api/relay/${encodeURIComponent(roomId)}/viewer-events`
-    );
-    relayEventSourceRef.current = es;
+    const startRelayEventSource = () => {
+      if (effectCancelled || isStoppedRef.current) return;
+      const es = new EventSource(
+        `/api/relay/${encodeURIComponent(roomId)}/viewer-events`
+      );
+      relayEventSourceRef.current = es;
 
-    es.onopen = () => {
-      if (
-        !isStoppedRef.current &&
-        !hasRelayActiveRef.current &&
-        !hasWebRtcStreamRef.current &&
-        !hostPeerIdRef.current
-      ) {
-        setStatusText("Host සම්බන්ධ වන තෙක් රැඳී සිටී...");
-      }
+      es.onopen = () => {
+        if (
+          !isStoppedRef.current &&
+          !hasRelayActiveRef.current &&
+          !hasWebRtcStreamRef.current &&
+          !hostPeerIdRef.current
+        ) {
+          setStatusText("Host සම්බන්ධ වන තෙක් රැඳී සිටී...");
+        }
+      };
+
+      es.addEventListener("status", (event) => {
+        if (isStoppedRef.current) return;
+        try {
+          const parsed: unknown = JSON.parse((event as MessageEvent).data);
+          if (isValidRelayStatus(parsed)) {
+            hostModeRef.current = parsed.mode;
+            hostFacingRef.current = parsed.facing;
+            hasRelayActiveRef.current = true;
+            if (parsed.error) {
+              onToast(parsed.error);
+            }
+            if (hasWebRtcStreamRef.current) {
+              setStatusText(
+                formatViewerLiveStatus(parsed.mode, parsed.facing)
+              );
+            } else {
+              setStatusText(
+                formatRelayLiveStatus(parsed.mode, parsed.facing)
+              );
+            }
+            if (isValidPeerId(parsed.hostPeerId)) {
+              if (hostPeerIdRef.current !== parsed.hostPeerId) {
+                hostPeerIdRef.current = parsed.hostPeerId;
+                attemptDataConnection();
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed relay status event.
+        }
+      });
+
+      es.addEventListener("frame", (event) => {
+        if (isStoppedRef.current) return;
+        const dataUrl = (event as MessageEvent).data;
+        if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
+          hasRelayActiveRef.current = true;
+          setRelayFrameSrc(dataUrl);
+          if (!hasWebRtcStreamRef.current) {
+            setStatusText(
+              formatRelayLiveStatus(
+                hostModeRef.current,
+                hostFacingRef.current
+              )
+            );
+          }
+        }
+      });
+
+      es.addEventListener("audio", (event) => {
+        if (isStoppedRef.current) return;
+        try {
+          const parsed = JSON.parse((event as MessageEvent).data) as {
+            sampleRate?: number;
+            pcmBase64?: string;
+          };
+          if (
+            typeof parsed.pcmBase64 === "string" &&
+            typeof parsed.sampleRate === "number"
+          ) {
+            scheduleRelayAudioChunk(parsed.sampleRate, parsed.pcmBase64);
+          }
+        } catch {
+          // Ignore malformed audio event.
+        }
+      });
+
+      es.addEventListener("host-offline", () => {
+        if (isStoppedRef.current) return;
+        if (isValidPeerId(roomId)) {
+          hostPeerIdRef.current = roomId;
+        }
+        hasRelayActiveRef.current = false;
+        if (retryTimerRef.current !== null) {
+          window.clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+        }
+        if (connectWatchdogRef.current !== null) {
+          window.clearTimeout(connectWatchdogRef.current);
+          connectWatchdogRef.current = null;
+        }
+        if (!hasWebRtcStreamRef.current) {
+          setRelayFrameSrc(null);
+          setStatusText("Host සම්බන්ධ වන තෙක් රැඳී සිටී...");
+        }
+      });
+
+      es.addEventListener("stopped", () => {
+        if (isStoppedRef.current) return;
+        isStoppedRef.current = true;
+        setIsStopped(true);
+        clearTimers();
+        setStatusText("නවත්වන ලදී (Session Ended)");
+        closeAllResources();
+      });
     };
 
-    es.addEventListener("status", (event) => {
-      if (isStoppedRef.current) return;
-      try {
-        const parsed: unknown = JSON.parse((event as MessageEvent).data);
-        if (isValidRelayStatus(parsed)) {
-          hostModeRef.current = parsed.mode;
-          hostFacingRef.current = parsed.facing;
-          hasRelayActiveRef.current = true;
-          if (parsed.error) {
-            onToast(parsed.error);
-          }
-          if (hasWebRtcStreamRef.current) {
-            setStatusText(
-              formatViewerLiveStatus(parsed.mode, parsed.facing)
-            );
-          } else {
-            setStatusText(
-              formatRelayLiveStatus(parsed.mode, parsed.facing)
-            );
-          }
-          if (isValidPeerId(parsed.hostPeerId)) {
-            if (hostPeerIdRef.current !== parsed.hostPeerId) {
-              hostPeerIdRef.current = parsed.hostPeerId;
-              peerRetryCountRef.current = 0;
-              attemptDataConnection();
-            }
-          } else if (parsed.hostPeerId === null) {
-            hostPeerIdRef.current = null;
-          }
+    if (!directPeer) {
+      void probeRelayAvailability().then((available) => {
+        relayAvailableRef.current = available;
+        if (available && !effectCancelled && !isStoppedRef.current) {
+          startRelayEventSource();
         }
-      } catch {
-        // Ignore malformed relay status event.
-      }
-    });
-
-    es.addEventListener("frame", (event) => {
-      if (isStoppedRef.current) return;
-      const dataUrl = (event as MessageEvent).data;
-      if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
-        hasRelayActiveRef.current = true;
-        setRelayFrameSrc(dataUrl);
-        if (!hasWebRtcStreamRef.current) {
-          setStatusText(
-            formatRelayLiveStatus(
-              hostModeRef.current,
-              hostFacingRef.current
-            )
-          );
-        }
-      }
-    });
-
-    es.addEventListener("audio", (event) => {
-      if (isStoppedRef.current) return;
-      try {
-        const parsed = JSON.parse((event as MessageEvent).data) as {
-          sampleRate?: number;
-          pcmBase64?: string;
-        };
-        if (
-          typeof parsed.pcmBase64 === "string" &&
-          typeof parsed.sampleRate === "number"
-        ) {
-          scheduleRelayAudioChunk(parsed.sampleRate, parsed.pcmBase64);
-        }
-      } catch {
-        // Ignore malformed audio event.
-      }
-    });
-
-    es.addEventListener("host-offline", () => {
-      if (isStoppedRef.current) return;
-      hostPeerIdRef.current = null;
-      peerRetryCountRef.current = 0;
-      hasRelayActiveRef.current = false;
-      if (retryTimerRef.current !== null) {
-        window.clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = null;
-      }
-      if (connectWatchdogRef.current !== null) {
-        window.clearTimeout(connectWatchdogRef.current);
-        connectWatchdogRef.current = null;
-      }
-      if (!hasWebRtcStreamRef.current) {
-        setRelayFrameSrc(null);
-        setStatusText("Host සම්බන්ධ වන තෙක් රැඳී සිටී...");
-      }
-    });
-
-    es.addEventListener("stopped", () => {
-      if (isStoppedRef.current) return;
-      isStoppedRef.current = true;
-      setIsStopped(true);
-      clearTimers();
-      setStatusText("නවත්වන ලදී (Session Ended)");
-      closeAllResources();
-    });
+      });
+    } else {
+      relayAvailableRef.current = false;
+    }
 
     const scheduleRetry = (delayMs = 2500) => {
       if (isStoppedRef.current || !hostPeerIdRef.current) return;
@@ -405,7 +426,7 @@ export function ViewerView({
         connRef.current = null;
       }
 
-      const conn = peer.connect(targetPeerId);
+      const conn = peer.connect(targetPeerId, { reliable: true });
       connRef.current = conn;
 
       if (connectWatchdogRef.current !== null) {
@@ -419,12 +440,11 @@ export function ViewerView({
           hostPeerIdRef.current === targetPeerId &&
           !hasRelayActiveRef.current
         ) {
-          scheduleRetry(3000);
+          scheduleRetry(2500);
         }
       }, 6000);
 
       conn.on("open", () => {
-        peerRetryCountRef.current = 0;
         if (connectWatchdogRef.current !== null) {
           window.clearTimeout(connectWatchdogRef.current);
           connectWatchdogRef.current = null;
@@ -432,6 +452,29 @@ export function ViewerView({
         if (!hasRelayActiveRef.current && !hasWebRtcStreamRef.current) {
           setStatusText("සම්බන්ධ විය • වීඩියෝව ලැබෙමින්...");
         }
+        try {
+          conn.send("REQUEST_CALL");
+        } catch {
+          // Ignore send failure.
+        }
+        if (callRequestTimerRef.current !== null) {
+          window.clearTimeout(callRequestTimerRef.current);
+        }
+        callRequestTimerRef.current = window.setTimeout(() => {
+          if (
+            !isStoppedRef.current &&
+            !hasWebRtcStreamRef.current &&
+            !hasRelayActiveRef.current &&
+            connRef.current === conn &&
+            conn.open
+          ) {
+            try {
+              conn.send("REQUEST_CALL");
+            } catch {
+              // Ignore retry send error.
+            }
+          }
+        }, 4000);
       });
 
       conn.on("data", (data) => {
@@ -446,6 +489,16 @@ export function ViewerView({
               ? formatViewerLiveStatus(data.mode, data.facing)
               : formatRelayLiveStatus(data.mode, data.facing)
           );
+        }
+      });
+
+      conn.on("error", () => {
+        if (
+          !isStoppedRef.current &&
+          hostPeerIdRef.current &&
+          !hasRelayActiveRef.current
+        ) {
+          scheduleRetry(2500);
         }
       });
 
@@ -483,6 +536,7 @@ export function ViewerView({
 
       peer.on("call", (call) => {
         callRef.current = call;
+        fallbackMediaStreamRef.current = null;
         call.answer();
 
         call.on("stream", (remoteStream) => {
@@ -490,12 +544,18 @@ export function ViewerView({
         });
 
         if (call.peerConnection) {
-          call.peerConnection.ontrack = (event) => {
+          call.peerConnection.addEventListener("track", (event) => {
             if (event.streams && event.streams[0]) {
               attachRemoteStream(event.streams[0]);
+            } else if (event.track) {
+              if (!fallbackMediaStreamRef.current) {
+                fallbackMediaStreamRef.current = new MediaStream();
+              }
+              fallbackMediaStreamRef.current.addTrack(event.track);
+              attachRemoteStream(fallbackMediaStreamRef.current);
             }
-          };
-          call.peerConnection.oniceconnectionstatechange = () => {
+          });
+          call.peerConnection.addEventListener("iceconnectionstatechange", () => {
             const state = call.peerConnection?.iceConnectionState;
             if (state === "failed" && !isStoppedRef.current) {
               hasWebRtcStreamRef.current = false;
@@ -505,7 +565,7 @@ export function ViewerView({
                 scheduleRetry(2500);
               }
             }
-          };
+          });
         }
 
         call.on("close", () => {
@@ -532,13 +592,8 @@ export function ViewerView({
         if (isStoppedRef.current || hasRelayActiveRef.current) return;
         if (err.type === "peer-unavailable") {
           setStatusText("Host සම්බන්ධ වන තෙක් රැඳී සිටී...");
-          if (directPeer && hostPeerIdRef.current) {
-            scheduleRetry(3500);
-          } else if (hostPeerIdRef.current && peerRetryCountRef.current < 3) {
-            peerRetryCountRef.current += 1;
-            scheduleRetry(2000 * peerRetryCountRef.current);
-          } else {
-            hostPeerIdRef.current = null;
+          if (hostPeerIdRef.current) {
+            scheduleRetry(2500);
           }
         } else if (err.type === "network" || err.type === "server-error") {
           setStatusText("ජාල දෝෂයකි — නැවත උත්සාහ කරමින්...");
@@ -552,6 +607,7 @@ export function ViewerView({
     }
 
     return () => {
+      effectCancelled = true;
       isStoppedRef.current = true;
       clearTimers();
       closeAllResources();
@@ -567,6 +623,7 @@ export function ViewerView({
   ]);
 
   const postRelayCommand = async (cmd: RemoteCommand) => {
+    if (relayAvailableRef.current === false) return;
     try {
       await fetch(`/api/relay/${encodeURIComponent(roomId)}/command`, {
         method: "POST",
@@ -585,7 +642,7 @@ export function ViewerView({
       conn.send(cmd);
       return;
     }
-    if (hasRelayActiveRef.current) {
+    if (hasRelayActiveRef.current && relayAvailableRef.current !== false) {
       void postRelayCommand(cmd);
       return;
     }

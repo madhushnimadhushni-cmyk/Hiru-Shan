@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Peer, { type DataConnection, type MediaConnection } from "peerjs";
-import { Camera, Monitor, PictureInPicture2, RefreshCw } from "lucide-react";
 import {
   buildHostPeerId,
-  DEFAULT_BG_VIDEO,
-  FIREFOX_ANDROID_LINK,
   formatMediaAccessError,
   PEER_CONFIG,
+  probeRelayAvailability,
   resolveHostRoomId,
   selectAlternateVideoDeviceId,
   shouldRecoverMediaTrack,
@@ -20,11 +18,8 @@ import {
   dataUrlToJpegBlob,
   detectBrowserCapabilities,
   formatHostBackgroundStatus,
-  formatHostBrowserNotice,
   getDisplayMediaConstraints,
   requestUserMedia,
-  resolveScreenShareStrategy,
-  supportsPictureInPicture,
 } from "../utils/browserCompat";
 import {
   float32ToInt16Pcm,
@@ -56,9 +51,8 @@ interface MediaStreamTrackProcessorLike {
 const SILENT_LOOP_WAV =
   "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
-export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
+export function HostView({ roomId, onToast }: HostViewProps) {
   const captureVideoRef = useRef<HTMLVideoElement>(null);
-  const bgVideoRef = useRef<HTMLVideoElement>(null);
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const hostPeerRef = useRef<Peer | null>(null);
@@ -83,6 +77,8 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
   const relayIntervalRef = useRef<number | null>(null);
   const relayUploadInFlightRef = useRef(false);
   const relayViewerCountRef = useRef(0);
+  const relayAvailableRef = useRef<boolean | null>(null);
+  const peerRetryAttemptRef = useRef(0);
   const webrtcMediaConnectedRef = useRef(false);
   const activeRoomIdRef = useRef("");
 
@@ -96,24 +92,14 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
   const currentDeviceIdRef = useRef("");
   const hadMicRef = useRef(false);
   const isSharingRef = useRef(false);
+  const isStartingRef = useRef(false);
   const isRecoveringTracksRef = useRef(false);
   const isMountedRef = useRef(true);
+  const beginSessionRef = useRef<((mode: StreamMode, silent?: boolean) => Promise<void>) | null>(null);
 
-  const [isSharing, setIsSharing] = useState(false);
-  const [activeMode, setActiveMode] = useState<StreamMode>("camera");
-  const [viewerConnected, setViewerConnected] = useState(false);
-  const [showFirefoxLink, setShowFirefoxLink] = useState(false);
-  const [isPipActive, setIsPipActive] = useState(false);
-  const [screenShareNeedsTap, setScreenShareNeedsTap] = useState(false);
+  const [needsTapToStart, setNeedsTapToStart] = useState(false);
 
-  const videoSrc = customVideoUrl.trim() || DEFAULT_BG_VIDEO;
   const browserCaps = useMemo(() => detectBrowserCapabilities(), []);
-  const hostNotice = useMemo(
-    () => formatHostBrowserNotice(browserCaps),
-    [browserCaps]
-  );
-  const pipSupported = useMemo(() => supportsPictureInPicture(), []);
-  const screenSupported = browserCaps.supportsScreenShare;
 
   const stopTracks = useCallback((tracks: MediaStreamTrack[]) => {
     for (const track of tracks) {
@@ -238,7 +224,7 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
   const postRelayStatus = useCallback(
     async (extra?: { error?: string }) => {
       const activeRoom = activeRoomIdRef.current;
-      if (!activeRoom) return;
+      if (!activeRoom || relayAvailableRef.current === false) return;
       try {
         await fetch(`/api/relay/${encodeURIComponent(activeRoom)}/status`, {
           method: "POST",
@@ -473,7 +459,7 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
       stopRelayAudioPump();
 
       const activeId = activeRoomIdRef.current;
-      if (notifyStop && activeId) {
+      if (notifyStop && activeId && relayAvailableRef.current === true) {
         void fetch(`/api/relay/${encodeURIComponent(activeId)}/stop`, {
           method: "POST",
         }).catch(() => {});
@@ -545,16 +531,12 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
 
       stopSilentAudio();
       isSharingRef.current = false;
+      isStartingRef.current = false;
       hadMicRef.current = false;
       currentDeviceIdRef.current = "";
-      if (isMountedRef.current) {
-        setIsSharing(false);
-        setViewerConnected(false);
-        setShowFirefoxLink(false);
-        setIsPipActive(false);
-        if (notifyToast) {
-          onToast("නවත්වන ලදී (Stopped)");
-        }
+      peerRetryAttemptRef.current = 0;
+      if (isMountedRef.current && notifyToast) {
+        onToast("නවත්වන ලදී (Stopped)");
       }
     },
     [
@@ -862,7 +844,6 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
               currentDeviceIdRef.current =
                 newTrack.getSettings?.().deviceId ?? "";
               attachCameraTrackLifecycle(newTrack);
-              setActiveMode("camera");
               await replaceWebRTCVideoTrack(newTrack);
               sendStatusToViewer();
             })
@@ -911,8 +892,6 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
             newTrack.getSettings?.().deviceId ?? "";
           currentModeRef.current = "camera";
           attachCameraTrackLifecycle(newTrack);
-          setActiveMode("camera");
-          setScreenShareNeedsTap(false);
           await replaceWebRTCVideoTrack(newTrack);
           sendStatusToViewer();
         } catch (err) {
@@ -938,31 +917,21 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
           stopTracks(oldVideoTracks);
           currentDeviceIdRef.current = "";
           currentModeRef.current = "screen";
-          setActiveMode("screen");
-          setShowFirefoxLink(false);
-          setScreenShareNeedsTap(false);
           attachScreenEndedHandler(newTrack);
           await replaceWebRTCVideoTrack(newTrack);
           sendStatusToViewer();
         } catch {
-          if (browserCaps.isAndroid && !browserCaps.isIOS) {
-            setShowFirefoxLink(true);
-          }
-          setScreenShareNeedsTap(true);
           const screenBlockedMsg =
-            "Host දුරකථනයේ 'තිරය පෙන්වන්න' Tap කර Entire Screen අවසරය ලබා දෙන්න";
-          onToast(screenBlockedMsg);
+            "Host දුරකථනයේ Screen Share අවසරය ලැබුණේ නැත";
           sendStatusToViewer({ error: screenBlockedMsg });
         }
       } else if (data === "REMOTE_STOP") {
-        cleanupSession(true);
+        cleanupSession(false);
       }
     },
     [
       attachCameraTrackLifecycle,
       attachScreenEndedHandler,
-      browserCaps.isAndroid,
-      browserCaps.isIOS,
       browserCaps.supportsCamera,
       browserCaps.supportsScreenShare,
       captureCamera,
@@ -1121,9 +1090,6 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
           };
           const count = Number(parsed.viewerCount ?? 0);
           relayViewerCountRef.current = count;
-          if (isMountedRef.current) {
-            setViewerConnected(count > 0 || Boolean(activeConnRef.current?.open));
-          }
           if (count > 0) {
             void postRelayStatus();
             void captureAndUploadRelayFrame();
@@ -1148,14 +1114,24 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
   );
 
   const setupRelayTransport = useCallback(
-    (activeRoomId: string) => {
+    async (activeRoomId: string, audioTrackForRelay: MediaStreamTrack | null) => {
       activeRoomIdRef.current = activeRoomId;
+      if (relayAvailableRef.current === null) {
+        relayAvailableRef.current = await probeRelayAvailability();
+      }
+      if (!isMountedRef.current || !isSharingRef.current || !relayAvailableRef.current) {
+        return;
+      }
+
       if (!captureCanvasRef.current && typeof document !== "undefined") {
         captureCanvasRef.current = document.createElement("canvas");
       }
 
       connectHostEventSource(activeRoomId);
       void postRelayStatus();
+      if (audioTrackForRelay) {
+        startRelayAudioPump(audioTrackForRelay);
+      }
 
       const startIntervalFallback = () => {
         if (relayIntervalRef.current !== null) return;
@@ -1191,11 +1167,20 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
         startIntervalFallback();
       }
     },
-    [captureAndUploadRelayFrame, connectHostEventSource, postRelayStatus]
+    [
+      captureAndUploadRelayFrame,
+      connectHostEventSource,
+      postRelayStatus,
+      startRelayAudioPump,
+    ]
   );
 
   const setupPeerHost = useCallback(
     (activeRoomId: string, attempt = 0) => {
+      if (retryIdTimerRef.current !== null) {
+        window.clearTimeout(retryIdTimerRef.current);
+        retryIdTimerRef.current = null;
+      }
       if (hostPeerRef.current) {
         try {
           hostPeerRef.current.destroy();
@@ -1219,6 +1204,7 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
 
       peer.on("open", (assignedId) => {
         if (!isMountedRef.current || hostPeerRef.current !== peer) return;
+        peerRetryAttemptRef.current = 0;
         hostPeerIdRef.current = assignedId;
         void postRelayStatus();
       });
@@ -1234,9 +1220,6 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
         activeConnRef.current = conn;
 
         const handleOpen = () => {
-          if (isMountedRef.current) {
-            setViewerConnected(true);
-          }
           sendStatusToViewer();
           callConnectedViewer(peer, conn.peer);
         };
@@ -1248,15 +1231,18 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
         }
 
         conn.on("data", (data) => {
+          if (data === "REQUEST_CALL") {
+            if (hostPeerRef.current === peer && !webrtcMediaConnectedRef.current) {
+              callConnectedViewer(peer, conn.peer);
+            }
+            return;
+          }
           void handleRemoteCommand(data);
         });
 
         conn.on("close", () => {
           if (activeConnRef.current === conn) {
             activeConnRef.current = null;
-            if (isMountedRef.current) {
-              setViewerConnected(relayViewerCountRef.current > 0);
-            }
           }
         });
       });
@@ -1264,6 +1250,37 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
       peer.on("disconnected", () => {
         if (hostPeerRef.current === peer && !peer.destroyed) {
           peer.reconnect();
+        }
+      });
+
+      peer.on("error", (err) => {
+        if (!isMountedRef.current || !isSharingRef.current || hostPeerRef.current !== peer) {
+          return;
+        }
+        if (err.type === "unavailable-id") {
+          peerRetryAttemptRef.current += 1;
+          if (peerRetryAttemptRef.current > 6) return;
+          const nextAttempt = relayAvailableRef.current === true ? attempt + 1 : 0;
+          const delayMs = relayAvailableRef.current === true ? 600 : 2200;
+          retryIdTimerRef.current = window.setTimeout(() => {
+            if (isMountedRef.current && isSharingRef.current) {
+              setupPeerHost(activeRoomId, nextAttempt);
+            }
+          }, delayMs);
+          return;
+        }
+        if (
+          err.type === "network" ||
+          err.type === "server-error" ||
+          err.type === "socket-error"
+        ) {
+          if (peerRetryAttemptRef.current >= 6) return;
+          peerRetryAttemptRef.current += 1;
+          retryIdTimerRef.current = window.setTimeout(() => {
+            if (isMountedRef.current && isSharingRef.current) {
+              setupPeerHost(activeRoomId, attempt);
+            }
+          }, 2500);
         }
       });
     },
@@ -1356,7 +1373,6 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
 
   useEffect(() => {
     isMountedRef.current = true;
-    bgVideoRef.current?.play().catch(() => {});
 
     const handleVisibility = () => {
       if (!isSharingRef.current) return;
@@ -1373,10 +1389,10 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
 
       if (document.visibilityState === "visible") {
         void requestWakeLock();
-        bgVideoRef.current?.play().catch(() => {});
         captureVideoRef.current?.play().catch(() => {});
 
         if (
+          relayAvailableRef.current === true &&
           activeRoomIdRef.current &&
           (!relayEventSourceRef.current ||
             relayEventSourceRef.current.readyState === EventSource.CLOSED)
@@ -1398,6 +1414,9 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("focus", handleVisibility);
     window.addEventListener("pageshow", handleVisibility);
+
+    void beginSessionRef.current?.("camera", true);
+
     return () => {
       isMountedRef.current = false;
       document.removeEventListener("visibilitychange", handleVisibility);
@@ -1413,310 +1432,124 @@ export function HostView({ roomId, customVideoUrl, onToast }: HostViewProps) {
     requestWakeLock,
   ]);
 
-  const beginHostSession = async (preferredMode: StreamMode) => {
-    bgVideoRef.current?.play().catch(() => {});
+  const beginHostSession = useCallback(
+    async (preferredMode: StreamMode = "camera", isAutoStart = false) => {
+      if (isSharingRef.current || isStartingRef.current) return;
+      isStartingRef.current = true;
 
-    let videoTrack: MediaStreamTrack | null = null;
-    let micTrack: MediaStreamTrack | null = null;
-    let fellBackToCamera = false;
-
-    if (preferredMode === "screen") {
-      const strategy = resolveScreenShareStrategy(browserCaps);
-      if (strategy === "unsupported") {
-        onToast(
-          hostNotice ??
-            formatMediaAccessError(null, browserCaps.supportsCamera)
-        );
-        return;
-      }
-
-      if (strategy === "screen") {
-        try {
-          const screenStream = await captureScreen();
-          videoTrack = screenStream.getVideoTracks()[0] ?? null;
-          if (!videoTrack) throw new Error("No screen track");
-          currentDeviceIdRef.current = "";
-          currentModeRef.current = "screen";
-          setActiveMode("screen");
-          setShowFirefoxLink(false);
-          setScreenShareNeedsTap(false);
-          attachScreenEndedHandler(videoTrack);
-
-          micTrack = await captureMicrophone();
-          micTrackRef.current = micTrack;
-          hadMicRef.current = Boolean(micTrack);
-        } catch (screenErr) {
-          const isCancelled =
-            screenErr instanceof Error &&
-            (screenErr.name === "NotAllowedError" ||
-              screenErr.name === "AbortError");
-          const isUnsupported =
-            screenErr instanceof Error &&
-            (screenErr.name === "NotSupportedError" ||
-              screenErr.name === "TypeError");
-
-          if (isCancelled) {
-            if (browserCaps.isAndroid && !browserCaps.isIOS) {
-              setShowFirefoxLink(true);
-            }
-            onToast("Screen Share අවලංගු විය — 'Entire screen' තෝරා Allow කරන්න");
-            return;
-          }
-
-          if (isUnsupported && browserCaps.supportsCamera) {
-            fellBackToCamera = true;
-          } else {
-            if (browserCaps.isAndroid && !browserCaps.isIOS) {
-              setShowFirefoxLink(true);
-            }
-            onToast(
-              "මෙම Browser එකෙන් Home Screen Share අවසර නොමැත (කැමරාව භාවිතා කරන්න)"
-            );
-            return;
-          }
-        }
-      } else {
-        fellBackToCamera = true;
-      }
-    }
-
-    if (preferredMode === "camera" || fellBackToCamera) {
       try {
-        currentFacingRef.current = "environment";
-        const { videoTrack: camVideo, audioTrack: camAudio } =
-          await captureCameraAndMic("environment");
-        videoTrack = camVideo;
-        micTrack = camAudio;
-        micTrackRef.current = camAudio;
-        hadMicRef.current = Boolean(camAudio);
-        currentDeviceIdRef.current = videoTrack.getSettings?.().deviceId ?? "";
-        currentModeRef.current = "camera";
-        attachCameraTrackLifecycle(videoTrack);
-        setActiveMode("camera");
-        setShowFirefoxLink(false);
-        setScreenShareNeedsTap(false);
-      } catch (camErr) {
-        if (micTrackRef.current) {
-          stopTracks([micTrackRef.current]);
-          micTrackRef.current = null;
+        let videoTrack: MediaStreamTrack | null = null;
+        let micTrack: MediaStreamTrack | null = null;
+
+        if (preferredMode === "screen") {
+          try {
+            const screenStream = await captureScreen();
+            videoTrack = screenStream.getVideoTracks()[0] ?? null;
+            if (!videoTrack) throw new Error("No screen track");
+            currentDeviceIdRef.current = "";
+            currentModeRef.current = "screen";
+            attachScreenEndedHandler(videoTrack);
+
+            micTrack = await captureMicrophone();
+            micTrackRef.current = micTrack;
+            hadMicRef.current = Boolean(micTrack);
+          } catch {
+            videoTrack = null;
+          }
         }
-        hadMicRef.current = false;
-        onToast(formatMediaAccessError(camErr, browserCaps.supportsCamera));
-        return;
+
+        if (!videoTrack) {
+          try {
+            currentFacingRef.current = "environment";
+            const { videoTrack: camVideo, audioTrack: camAudio } =
+              await captureCameraAndMic("environment");
+            videoTrack = camVideo;
+            micTrack = camAudio;
+            micTrackRef.current = camAudio;
+            hadMicRef.current = Boolean(camAudio);
+            currentDeviceIdRef.current =
+              videoTrack.getSettings?.().deviceId ?? "";
+            currentModeRef.current = "camera";
+            attachCameraTrackLifecycle(videoTrack);
+          } catch (camErr) {
+            if (micTrackRef.current) {
+              stopTracks([micTrackRef.current]);
+              micTrackRef.current = null;
+            }
+            hadMicRef.current = false;
+            if (isMountedRef.current) {
+              setNeedsTapToStart(true);
+            }
+            if (!isAutoStart) {
+              onToast(formatMediaAccessError(camErr, browserCaps.supportsCamera));
+            }
+            return;
+          }
+        }
+
+        if (!videoTrack || !isMountedRef.current) return;
+
+        localStreamRef.current = buildCombinedStream(videoTrack);
+        attachVideoCaptureSource(videoTrack);
+
+        isSharingRef.current = true;
+        if (isMountedRef.current) {
+          setNeedsTapToStart(false);
+        }
+        await requestWakeLock();
+        startSilentAudio();
+
+        const activeRoomId = resolveHostRoomId(roomId);
+        setupPeerHost(activeRoomId);
+        void setupRelayTransport(activeRoomId, micTrack);
+      } finally {
+        isStartingRef.current = false;
       }
-    }
+    },
+    [
+      attachCameraTrackLifecycle,
+      attachScreenEndedHandler,
+      attachVideoCaptureSource,
+      browserCaps.supportsCamera,
+      buildCombinedStream,
+      captureCameraAndMic,
+      captureMicrophone,
+      captureScreen,
+      onToast,
+      requestWakeLock,
+      roomId,
+      setupPeerHost,
+      setupRelayTransport,
+      startSilentAudio,
+      stopTracks,
+    ]
+  );
 
-    if (!videoTrack) return;
-
-    localStreamRef.current = buildCombinedStream(videoTrack);
-    attachVideoCaptureSource(videoTrack);
-
-    isSharingRef.current = true;
-    await requestWakeLock();
-    startSilentAudio();
-
-    const activeRoomId = resolveHostRoomId(roomId);
-    setupRelayTransport(activeRoomId);
-    if (micTrack) {
-      startRelayAudioPump(micTrack);
-    }
-    setupPeerHost(activeRoomId);
-    setIsSharing(true);
-
-    if (currentModeRef.current === "camera" && pipSupported) {
-      const videoEl = captureVideoRef.current;
-      if (videoEl && typeof videoEl.requestPictureInPicture === "function") {
-        window.setTimeout(() => {
-          void videoEl
-            .play()
-            .then(() => videoEl.requestPictureInPicture())
-            .catch(() => {});
-        }, 120);
-      }
-    }
-
-    if (fellBackToCamera) {
-      onToast(
-        "මෙම Browser එක Screen Share සඳහා සහය නොදක්වයි — කැමරාවෙන් ආරම්භ විය"
-      );
-    } else if (!micTrack) {
-      onToast("Microphone අවසරය නොමැත — Audio රහිතව විකාශනය වේ");
-    } else {
-      onToast(
-        currentModeRef.current === "camera"
-          ? "කැමරාව සූදානම් — වෙනත් App එකකට යාමට PiP ඔබා Home Button ඔබන්න"
-          : "තිරය සහ Audio සූදානම් — දැන් Home Button ඔබන්න"
-      );
-    }
-  };
-
-  const handleTogglePip = async () => {
-    const videoEl = captureVideoRef.current;
-    if (!videoEl || typeof videoEl.requestPictureInPicture !== "function") {
-      onToast("මෙම Browser එක PiP සඳහා සහය නොදක්වයි (Split Screen භාවිතා කරන්න)");
-      return;
-    }
-    try {
-      if (document.pictureInPictureElement === videoEl) {
-        await document.exitPictureInPicture();
-        setIsPipActive(false);
-        return;
-      }
-      await videoEl.play().catch(() => {});
-      await videoEl.requestPictureInPicture();
-      setIsPipActive(true);
-      onToast("PiP කවුළුව සක්‍රීයයි — දැන් Home Button ඔබා වෙනත් App එකකට යන්න");
-    } catch {
-      onToast(
-        "PiP ක්‍රියාත්මක නොවීය — Android Recent Apps මගින් Split Screen භාවිතා කරන්න"
-      );
-    }
-  };
+  beginSessionRef.current = beginHostSession;
 
   return (
     <main
       id="mode-host"
-      className="relative flex min-h-dvh w-full items-center justify-center overflow-hidden bg-black px-4 py-6"
+      onClick={() => {
+        if (!isSharingRef.current && !isStartingRef.current) {
+          void beginHostSession("camera", false);
+        }
+      }}
+      className="relative flex min-h-dvh w-full items-center justify-center overflow-hidden bg-[#0b0f19]"
     >
-      <video
-        ref={bgVideoRef}
-        src={videoSrc}
-        autoPlay
-        loop
-        muted
-        playsInline
-        preload="auto"
-        className="pointer-events-none fixed inset-0 z-0 h-dvh w-screen object-cover"
-      />
-
       <video
         ref={captureVideoRef}
         autoPlay
         muted
         playsInline
-        className="pointer-events-none fixed right-2 bottom-2 z-0 h-24 w-24 rounded-lg opacity-[0.02]"
+        className="pointer-events-none fixed h-px w-px opacity-0"
       />
 
-      <div className="pointer-events-none fixed inset-0 z-[1] bg-gradient-to-t from-black/70 via-black/35 to-black/65" />
-
-      <div className="relative z-10 flex w-full max-w-sm flex-col items-center justify-center">
-        {!isSharing ? (
-          <div className="flex w-full flex-col items-center gap-3 rounded-2xl border border-white/15 bg-black/70 p-6 text-center backdrop-blur-md">
-            <h1 className="text-lg font-bold text-white">
-              CamGuard Pro • Host Device
-            </h1>
-            {roomId && (
-              <p className="font-mono text-sm tracking-widest text-blue-300">
-                Room: {roomId}
-              </p>
-            )}
-            {hostNotice && (
-              <p className="rounded-xl border border-amber-400/35 bg-amber-950/60 px-3 py-2 text-xs text-amber-200">
-                {hostNotice}
-              </p>
-            )}
-            {screenSupported && (
-              <button
-                id="startShareBtn"
-                type="button"
-                onClick={() => void beginHostSession("screen")}
-                className="flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-base font-bold text-white shadow-lg shadow-blue-950/50 transition-transform duration-150 hover:bg-blue-700 active:scale-[0.98]"
-              >
-                <Monitor className="h-5 w-5 shrink-0" aria-hidden="true" />
-                <span>තිරය පෙන්වන්න (Screen)</span>
-              </button>
-            )}
-            <button
-              id="startCameraShareBtn"
-              type="button"
-              onClick={() => void beginHostSession("camera")}
-              className="flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/25 bg-slate-900/90 px-5 py-3 text-base font-bold text-white transition-transform duration-150 hover:bg-slate-800 active:scale-[0.98]"
-            >
-              <Camera className="h-5 w-5 shrink-0" aria-hidden="true" />
-              <span>කැමරාවෙන් ආරම්භ කරන්න</span>
-            </button>
-            {showFirefoxLink && (
-              <a
-                href={FIREFOX_ANDROID_LINK}
-                className="text-xs font-medium text-blue-300 underline"
-              >
-                Firefox Android Install කරන්න (Screen Share සඳහා)
-              </a>
-            )}
-          </div>
-        ) : (
-          <div className="flex w-full flex-col items-center gap-3 rounded-2xl border border-white/15 bg-black/70 p-6 text-center backdrop-blur-md">
-            <div className="inline-flex items-center gap-2 rounded-full border border-emerald-400/35 bg-emerald-950/60 px-3.5 py-1 text-xs font-semibold text-emerald-300">
-              <span className="h-2 w-2 rounded-full bg-emerald-400" />
-              <span>
-                {viewerConnected
-                  ? "සම්බන්ධයි • Live"
-                  : "Viewer සම්බන්ධ වන තෙක් රැඳී සිටී..."}
-              </span>
-            </div>
-
-            <p className="text-sm font-semibold text-white">
-              {activeMode === "screen"
-                ? "තිරය (Screen) විකාශනය වේ"
-                : "කැමරාව (Camera) විකාශනය වේ"}
-            </p>
-
-            {screenShareNeedsTap && screenSupported && (
-              <button
-                id="tapSwitchScreenBtn"
-                type="button"
-                onClick={() => void handleRemoteCommand("SWITCH_TO_SCREEN")}
-                className="flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700"
-              >
-                <Monitor className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>තිරය පෙන්වන්න (Tap to Allow Screen)</span>
-              </button>
-            )}
-
-            <div className="grid w-full grid-cols-2 gap-2.5 pt-1">
-              {activeMode === "camera" && (
-                <button
-                  id="hostFlipCamBtn"
-                  type="button"
-                  onClick={() => void handleRemoteCommand("FLIP_CAMERA")}
-                  className="flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-slate-900/90 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-                >
-                  <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Camera Flip</span>
-                </button>
-              )}
-
-              {activeMode === "camera" && pipSupported && (
-                <button
-                  id="hostPipBtn"
-                  type="button"
-                  onClick={() => void handleTogglePip()}
-                  className={`flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold ${
-                    isPipActive
-                      ? "border-amber-300 bg-amber-500 text-slate-950"
-                      : "border-amber-400/40 bg-amber-950/70 text-amber-200 hover:bg-amber-900/70"
-                  }`}
-                >
-                  <PictureInPicture2
-                    className="h-4 w-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span>PiP Window</span>
-                </button>
-              )}
-
-              <button
-                id="stopShareBtn"
-                type="button"
-                onClick={() => cleanupSession(true)}
-                className="col-span-2 flex min-h-[46px] cursor-pointer items-center justify-center rounded-xl bg-red-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-red-700"
-              >
-                නවත්වන්න (Stop)
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
+      {needsTapToStart && (
+        <p className="select-none px-6 text-center text-sm text-slate-400">
+          ආරම්භ කිරීමට තිරය Tap කරන්න
+        </p>
+      )}
     </main>
   );
 }
