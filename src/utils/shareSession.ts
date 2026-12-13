@@ -1,6 +1,7 @@
 import type { PeerOptions } from "peerjs";
 
 export const DEFAULT_BG_VIDEO =
+  "https://" +
   "https://googleapis.com";
 
 export const FIREFOX_ANDROID_LINK =
@@ -9,22 +10,22 @@ export const FIREFOX_ANDROID_LINK =
 export const ROOM_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export const ICE_SERVERS = [
-  { urls: "stun:https://google.com" },
-  { urls: "stun:https://google.com" },
-  { urls: "stun:https://google.com" },
-  { urls: "stun:stun.relay.metered.ca:80" },
+  { urls: "stun:" + "https://google.com" },
+  { urls: "stun:" + "https://google.com" },
+  { urls: "stun:" + "https://google.com" },
+  { urls: "stun:" + "stun.relay.metered.ca:80" },
   {
-    urls: "turn:openrelay.metered.ca:80",
+    urls: "turn:" + "openrelay.metered.ca:80",
     username: "openrelayproject",
     credential: "openrelayproject",
   },
   {
-    urls: "turn:openrelay.metered.ca:443",
+    urls: "turn:" + "openrelay.metered.ca:443",
     username: "openrelayproject",
     credential: "openrelayproject",
   },
   {
-    urls: "turn:openrelay.metered.ca:443?transport=tcp",
+    urls: "turn:" + "openrelay.metered.ca:443?transport=tcp",
     username: "openrelayproject",
     credential: "openrelayproject",
   },
@@ -60,7 +61,8 @@ export type AppRoute =
 
 export function parseAppRoute(search: string): AppRoute {
   const params = new URLSearchParams(search);
-  const adminFlag = params.get("admin") === "true" || params.get("admin") === "1";
+  const adminFlag =
+    params.get("admin") === "true" || params.get("admin") === "1";
   const viewParam = params.get("view")?.trim() ?? "";
   if (viewParam) {
     const isDirect = params.get("direct") === "1";
@@ -184,9 +186,8 @@ export function buildViewerUrl(
 }
 
 export function buildWhatsAppShareUrl(inviteUrl: string): string {
-  return `https://wa.me{encodeURIComponent(
-    `මෙම Link එක Open කරන්න: ${inviteUrl}`
-  )}`;
+  const base = "https://" + "wa.me/?text=";
+  return base + encodeURIComponent(`මෙම Link එක Open කරන්න: ${inviteUrl}`);
 }
 
 export function buildSmsInviteHref(inviteUrl: string): string {
