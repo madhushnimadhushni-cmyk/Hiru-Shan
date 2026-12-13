@@ -67,7 +67,7 @@
 
     <script>
       const SECRET_SALT = "CGP_PRO_2026_SL_SECURE_KEY";
-      const ADMIN_PIN = "9988"; // ඔබට කැමති රහස් අංකයක් මෙතනට දාන්න
+      const ADMIN_PIN = "9988";
 
       function getDeviceId() {
         let id = localStorage.getItem("cgp_device_id");
@@ -98,6 +98,11 @@
       document.getElementById("display-device-id").innerText = currentDevId;
 
       function checkActivation() {
+        const params = new URLSearchParams(window.location.search);
+        if (params.has("host") || params.has("view") || params.has("to")) {
+          document.getElementById("license-gate").style.display = "none";
+          return;
+        }
         const savedKey = localStorage.getItem("cgp_activated_key");
         if (savedKey && savedKey === computeLicenseKey(currentDevId)) {
           document.getElementById("license-gate").style.display = "none";
