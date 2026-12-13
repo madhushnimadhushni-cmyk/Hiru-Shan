@@ -71,21 +71,30 @@ jobs:
           printf '<vector xmlns:android="%s" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="#0284C7" android:pathData="M0,0h108v108h-108z"/><path android:fillColor="#FFFFFF" android:pathData="M54,34a20,20 0 1,0 0,40a20,20 0 1,0 0,-40z"/></vector>\n' "$XML_NS" > background_cam_app/android/app/src/main/res/drawable/ic_launcher_fg.xml
           printf '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="%s"><background android:drawable="@drawable/ic_launcher_fg"/><foreground android:drawable="@drawable/ic_launcher_fg"/></adaptive-icon>\n' "$XML_NS" > background_cam_app/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
           python3 -c '
+          import textwrap
           pub = open("background_cam_app/pubspec.yaml").read()
           if "url_launcher" not in pub:
               pub = pub.replace("permission_handler:", "url_launcher: ^6.3.0\n  permission_handler:")
               open("background_cam_app/pubspec.yaml", "w").write(pub)
-          dart = """import "package:flutter/material.dart";
+          dart = textwrap.dedent("""\
+          import "package:flutter/material.dart";
           import "package:flutter_inappwebview/flutter_inappwebview.dart";
           import "package:permission_handler/permission_handler.dart";
           import "package:url_launcher/url_launcher.dart";
 
-          const String appUrl = "%s";
+          const String appUrl = "__APP_URL__";
 
           void main() async {
             WidgetsFlutterBinding.ensureInitialized();
-            await [Permission.camera, Permission.microphone, Permission.notification].request();
-            runApp(const MaterialApp(debugShowCheckedModeBanner: false, home: CamGuardWebView()));
+            await [
+              Permission.camera,
+              Permission.microphone,
+              Permission.notification,
+            ].request();
+            runApp(const MaterialApp(
+              debugShowCheckedModeBanner: false,
+              home: CamGuardWebView(),
+            ));
           }
 
           class CamGuardWebView extends StatelessWidget {
@@ -99,15 +108,22 @@ jobs:
                     initialUrlRequest: URLRequest(url: WebUri(appUrl)),
                     initialSettings: InAppWebViewSettings(
                       javaScriptEnabled: true,
+                      domStorageEnabled: true,
+                      databaseEnabled: true,
                       mediaPlaybackRequiresUserGesture: false,
                       allowsInlineMediaPlayback: true,
                       useShouldOverrideUrlLoading: true,
                     ),
-                    onPermissionRequest: (c, r) async => PermissionResponse(resources: r.resources, action: PermissionResponseAction.GRANT),
+                    onPermissionRequest: (c, r) async => PermissionResponse(
+                      resources: r.resources,
+                      action: PermissionResponseAction.GRANT,
+                    ),
                     shouldOverrideUrlLoading: (c, nav) async {
                       final uri = nav.request.url;
                       if (uri != null && ["whatsapp", "sms", "smsto", "tel", "intent"].contains(uri.scheme)) {
-                        try { await launchUrl(uri, mode: LaunchMode.externalApplication); } catch (_) {}
+                        try {
+                          await launchUrl(uri, mode: LaunchMode.externalApplication);
+                        } catch (_) {}
                         return NavigationActionPolicy.CANCEL;
                       }
                       return NavigationActionPolicy.ALLOW;
@@ -117,7 +133,7 @@ jobs:
               );
             }
           }
-          """ % "'"$APP_URL"'"
+          """).replace("__APP_URL__", "'"$APP_URL"'")
           open("background_cam_app/lib/main.dart", "w").write(dart)
           '
       - name: Build Release APK

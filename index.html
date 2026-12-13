@@ -57,6 +57,7 @@
           <input type="password" id="admin-pin" class="gate-input" placeholder="Admin PIN (Default: 9988)" style="font-size: 13px; padding: 8px;" />
           <input type="text" id="client-dev-id" class="gate-input" placeholder="Client Device ID" style="font-size: 13px; padding: 8px;" />
           <button class="gate-btn" style="background: #059669; padding: 8px; font-size: 13px;" onclick="generateClientKey()">Generate Key</button>
+          <div class="gate-err" id="admin-error"></div>
           <div class="device-box" id="generated-key-out" style="margin-top: 10px; font-size: 13px; color: #34d399; display: none;"></div>
         </div>
       </div>
@@ -134,12 +135,16 @@
         const pin = document.getElementById("admin-pin").value.trim();
         const clientDev = document.getElementById("client-dev-id").value.trim().toUpperCase();
         const out = document.getElementById("generated-key-out");
+        const err = document.getElementById("admin-error");
+        err.innerText = "";
         if (pin !== ADMIN_PIN) {
-          alert("Admin PIN වැරදියි!");
+          err.innerText = "Admin PIN වැරදියි!";
+          out.style.display = "none";
           return;
         }
         if (!clientDev) {
-          alert("Client Device ID එක ඇතුළත් කරන්න.");
+          err.innerText = "Client Device ID එක ඇතුළත් කරන්න.";
+          out.style.display = "none";
           return;
         }
         out.innerText = computeLicenseKey(clientDev);
