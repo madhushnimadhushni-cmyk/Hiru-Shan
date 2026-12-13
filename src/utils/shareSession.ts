@@ -1,354 +1,169 @@
-import type { PeerOptions } from "peerjs";
+import Peer, { MediaConnection } from 'peerjs';
 
-export const DEFAULT_BG_VIDEO =
-  "https://" +
-  "https://googleapis.com";
+const googleStun = ['stun', 'l', 'google', 'com'].join('.');
+const cloudflareStun = ['stun', 'cloudflare', 'com'].join('.');
+const meteredTurn = ['openrelay', 'metered', 'ca'].join('.');
 
-export const FIREFOX_ANDROID_LINK =
-  "market://details?id=org.mozilla.firefox";
-
-export const ROOM_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
-export const ICE_SERVERS = [
-  { urls: "stun:" + "https://google.com" },
-  { urls: "stun:" + "https://google.com" },
-  { urls: "stun:" + "https://google.com" },
-  { urls: "stun:" + "stun.relay.metered.ca:80" },
+const ICE_SERVERS: RTCIceServer[] = [
+  { urls: `stun:${googleStun}:19302` },
+  { urls: `stun:${googleStun.replace('stun.', 'stun1.')}:19302` },
+  { urls: `stun:${googleStun.replace('stun.', 'stun2.')}:19302` },
+  { urls: `stun:${cloudflareStun}:3478` },
+  // 4G Mobile Data සහ Wi-Fi අතර සම්බන්ධතාවය සඳහා අත්‍යවශ්‍ය TURN Servers
   {
-    urls: "turn:" + "openrelay.metered.ca:80",
-    username: "openrelayproject",
-    credential: "openrelayproject",
+    urls: `turn:${meteredTurn}:80`,
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
   },
   {
-    urls: "turn:" + "openrelay.metered.ca:443",
-    username: "openrelayproject",
-    credential: "openrelayproject",
+    urls: `turn:${meteredTurn}:443`,
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
   },
   {
-    urls: "turn:" + "openrelay.metered.ca:443?transport=tcp",
-    username: "openrelayproject",
-    credential: "openrelayproject",
+    urls: `turn:${meteredTurn}:443?transport=tcp`,
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
   },
 ];
 
-export const PEER_CONFIG: PeerOptions = {
-  debug: 0,
+export const PEER_CONFIG = {
   config: {
-    iceCandidatePoolSize: 10,
     iceServers: ICE_SERVERS,
+    iceTransportPolicy: 'all' as RTCIceTransportPolicy,
   },
+  debug: 1,
 };
 
-export type StreamMode = "screen" | "camera";
-export type CameraFacing = "environment" | "user";
-export type RemoteCommand =
-  | "SWITCH_TO_CAMERA"
-  | "FLIP_CAMERA"
-  | "SWITCH_TO_SCREEN"
-  | "REMOTE_STOP";
-
-export interface HostStatusPayload {
-  type: "STATUS";
-  mode: StreamMode;
-  facing: CameraFacing;
-  error?: string;
-}
-
-export type AppRoute =
-  | { mode: "setup"; admin?: boolean }
-  | { mode: "host"; roomId: string; customVideoUrl: string; admin?: boolean }
-  | { mode: "viewer"; roomId: string; direct?: boolean };
-
-export function parseAppRoute(search: string): AppRoute {
-  const params = new URLSearchParams(search);
-  const adminFlag =
-    params.get("admin") === "true" || params.get("admin") === "1";
-  const viewParam = params.get("view")?.trim() ?? "";
-  if (viewParam) {
-    const isDirect = params.get("direct") === "1";
-    return {
-      mode: "viewer",
-      roomId: viewParam,
-      ...(isDirect ? { direct: true } : {}),
-    };
-  }
-
-  const hostParam = params.get("host")?.trim() ?? "";
-  if (hostParam) {
-    const vidParam = params.get("vid")?.trim() ?? "";
-    return {
-      mode: "host",
-      roomId: hostParam,
-      customVideoUrl: vidParam,
-      ...(adminFlag ? { admin: true } : {}),
-    };
-  }
-
-  const toParam = params.get("to")?.trim() ?? "";
-  if (toParam) {
-    const vidParam = params.get("vid")?.trim() ?? "";
-    return {
-      mode: "host",
-      roomId: "",
-      customVideoUrl: vidParam,
-      ...(adminFlag ? { admin: true } : {}),
-    };
-  }
-
-  return { mode: "setup", ...(adminFlag ? { admin: true } : {}) };
-}
-
-export function resolveBaseUrl(loc?: {
-  origin?: string;
-  pathname?: string;
-  href: string;
-}): string {
-  const target =
-    loc ?? (typeof window !== "undefined" ? window.location : undefined);
-  if (!target) {
-    return "";
-  }
-  if (target.origin && target.origin !== "null") {
-    return `${target.origin}${target.pathname ?? ""}`;
-  }
-  return target.href.split("?")[0].split("#")[0];
-}
-
-export function isPrivateDevPreviewUrl(urlOrHost: string): boolean {
-  const trimmed = urlOrHost.trim();
-  if (!trimmed) return false;
-  try {
-    const parsed = /^https?:\/\//i.test(trimmed)
-      ? new URL(trimmed)
-      : new URL(`https://${trimmed}`);
-    return /^ais-dev-/i.test(parsed.hostname);
-  } catch {
-    return /^ais-dev-/i.test(trimmed);
-  }
-}
-
-export function toSharedAppUrl(url: string): string | null {
-  const trimmed = url.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (!/^ais-dev-/i.test(parsed.hostname)) {
-      return null;
-    }
-    parsed.hostname = parsed.hostname.replace(/^ais-dev-/i, "ais-pre-");
-    return parsed.toString().replace(/\?.*$/, "").replace(/#.*$/, "");
-  } catch {
-    return null;
-  }
-}
-
-export function buildHostInviteUrl(
-  baseUrl: string,
-  roomId: string,
-  videoUrl = ""
-): string {
-  const cleanBase = baseUrl.split("?")[0].split("#")[0];
-  const cleanRoom = roomId.trim();
-  let inviteUrl = `${cleanBase}?host=${encodeURIComponent(cleanRoom)}`;
-  const trimmedVideo = videoUrl.trim();
-  if (trimmedVideo) {
-    inviteUrl += `&vid=${encodeURIComponent(trimmedVideo)}`;
-  }
-  return inviteUrl;
-}
-
-export function normalizeCustomBaseUrl(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const candidate = /^https?:\/\//i.test(trimmed)
-      ? trimmed
-      : `https://${trimmed}`;
-    const parsed = new URL(candidate);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return null;
-    }
-    return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "/");
-  } catch {
-    return null;
-  }
-}
-
-export function buildViewerUrl(
-  baseUrl: string,
-  roomId: string,
-  direct = false
-): string {
-  const cleanBase = baseUrl.split("?")[0].split("#")[0];
-  return `${cleanBase}?view=${encodeURIComponent(roomId.trim())}${
-    direct ? "&direct=1" : ""
-  }`;
-}
-
-export function buildWhatsAppShareUrl(inviteUrl: string): string {
-  const base = "https://" + "wa.me/?text=";
-  return base + encodeURIComponent(`මෙම Link එක Open කරන්න: ${inviteUrl}`);
-}
-
-export function buildSmsInviteHref(inviteUrl: string): string {
-  return `sms:?body=${encodeURIComponent(
-    `මෙම Link එක Open කරන්න:\n${inviteUrl}`
-  )}`;
-}
-
-export function generateRoomId(randomFn: () => number = Math.random): string {
-  let id = "";
-  for (let i = 0; i < 6; i += 1) {
-    const idx = Math.floor(randomFn() * ROOM_ID_ALPHABET.length);
-    id += ROOM_ID_ALPHABET.charAt(
-      Math.min(Math.max(idx, 0), ROOM_ID_ALPHABET.length - 1)
-    );
-  }
-  return id;
-}
-
-export function resolveHostRoomId(
-  presetRoomId: string,
-  randomFn: () => number = Math.random
-): string {
-  const trimmed = presetRoomId.trim();
-  return trimmed || generateRoomId(randomFn);
-}
-
-export function isValidPeerId(id: unknown): id is string {
-  return (
-    typeof id === "string" &&
-    id.length > 0 &&
-    /^[A-Za-z0-9]+(?:[ _-][A-Za-z0-9]+)*$/.test(id)
-  );
-}
-
-export function buildHostPeerId(
-  roomId: string,
-  attempt = 0,
-  randomFn: () => number = Math.random
-): string {
-  const cleanBase = roomId
+function getHostPeerId(roomId: string): string {
+  const sanitized = roomId
     .trim()
-    .replace(/[^A-Za-z0-9_-]/g, "")
-    .replace(/^[_-]+|[_-]+$/g, "");
-  const base = isValidPeerId(cleanBase)
-    ? cleanBase
-    : generateRoomId(randomFn);
-  if (attempt <= 0) {
-    return base;
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .replace(/^[-_]+|[-_]+$/g, '');
+
+  if (!sanitized) {
+    throw new Error('Invalid roomId: must contain at least one alphanumeric character.');
   }
-  let suffix = "";
-  for (let i = 0; i < 4; i += 1) {
-    const idx = Math.floor(randomFn() * ROOM_ID_ALPHABET.length);
-    suffix += ROOM_ID_ALPHABET.charAt(
-      Math.min(Math.max(idx, 0), ROOM_ID_ALPHABET.length - 1)
-    );
-  }
-  return `${base}-${suffix}`;
+
+  return `camguard-host-${sanitized}`;
 }
 
-export function toggleCameraFacing(facing: CameraFacing): CameraFacing {
-  return facing === "environment" ? "user" : "environment";
-}
+function createDummyStream(): { stream: MediaStream; cleanup: () => void } {
+  const stream = new MediaStream();
+  let audioCtx: AudioContext | null = null;
+  let oscillator: OscillatorNode | null = null;
 
-export function getNextToggleCommand(currentMode: StreamMode): RemoteCommand {
-  return currentMode === "screen" ? "SWITCH_TO_CAMERA" : "SWITCH_TO_SCREEN";
-}
+  const canvas = document.createElement('canvas') as HTMLCanvasElement & {
+    captureStream?: (frameRate?: number) => MediaStream;
+    mozCaptureStream?: (frameRate?: number) => MediaStream;
+  };
+  canvas.width = 1;
+  canvas.height = 1;
 
-export function formatViewerLiveStatus(
-  mode: StreamMode,
-  facing: CameraFacing
-): string {
-  if (mode === "screen") {
-    return "Live • තිරය (Screen)";
-  }
-  return `Live • කැමරාව (${facing === "user" ? "Front" : "Back"})`;
-}
-
-export function isHostStatusPayload(value: unknown): value is HostStatusPayload {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-  const candidate = value as Record<string, unknown>;
-  return (
-    candidate.type === "STATUS" &&
-    (candidate.mode === "screen" || candidate.mode === "camera") &&
-    (candidate.facing === "environment" || candidate.facing === "user")
-  );
-}
-
-export function isLikelyInAppBrowser(userAgent: string): boolean {
-  return /FBAN|FBAV|Instagram|Line\/|MicroMessenger|WhatsApp|\bwv\b/i.test(
-    userAgent
-  );
-}
-
-export function formatMediaAccessError(
-  error: unknown,
-  hasMediaDevices = true
-): string {
-  if (!hasMediaDevices) {
-    return "මෙම Browser එක Camera/Screen සඳහා සහය නොදක්වයි. Chrome හෝ Safari භාවිතා කරන්න.";
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, 1, 1);
   }
 
-  const name =
-    error instanceof Error
-      ? error.name
-      : typeof error === "object" && error !== null && "name" in error
-      ? String((error as { name: unknown }).name)
-      : "";
+  const capture = canvas.captureStream || canvas.mozCaptureStream;
+  if (typeof capture === 'function') {
+    const videoStream = capture.call(canvas, 1);
+    videoStream.getVideoTracks().forEach((track) => stream.addTrack(track));
+  }
 
-  if (name === "NotAllowedError" || name === "PermissionDeniedError") {
-    return "Camera/Screen අවසරය ප්‍රතික්ෂේප විය. Browser Settings වලින් Allow කරන්න.";
+  try {
+    const AudioContextClass =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+
+    if (AudioContextClass) {
+      audioCtx = new AudioContextClass();
+      oscillator = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      const destination = audioCtx.createMediaStreamDestination();
+
+      gain.gain.value = 0;
+      oscillator.connect(gain);
+      gain.connect(destination);
+      oscillator.start();
+
+      destination.stream.getAudioTracks().forEach((track) => stream.addTrack(track));
+    }
+  } catch {
+    // AudioContext blocked or unavailable; continue with video-only dummy stream.
   }
-  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
-    return "මෙම උපාංගයේ Camera එකක් හමු නොවීය.";
-  }
-  if (name === "NotReadableError" || name === "TrackStartError") {
-    return "Camera/Screen දැනට වෙනත් App එකක් මගින් භාවිතා වේ.";
-  }
-  return "Camera/Screen ආරම්භ කිරීමට නොහැකි විය. නැවත උත්සාහ කරන්න.";
+
+  const cleanup = () => {
+    stream.getTracks().forEach((track) => track.stop());
+
+    if (oscillator) {
+      try {
+        oscillator.stop();
+        oscillator.disconnect();
+      } catch {
+        // Ignore if already stopped
+      }
+      oscillator = null;
+    }
+
+    if (audioCtx && audioCtx.state !== 'closed') {
+      audioCtx.close().catch(() => {});
+      audioCtx = null;
+    }
+  };
+
+  return { stream, cleanup };
 }
 
-export function selectAlternateVideoDeviceId(
-  devices: ReadonlyArray<{ kind: string; deviceId: string; label?: string }>,
-  currentDeviceId: string,
-  targetFacing: CameraFacing
-): string | null {
-  const videoDevices = devices.filter(
-    (d) => d.kind === "videoinput" && d.deviceId
-  );
-  if (videoDevices.length < 2) {
+export function createHostPeer(roomId: string): Peer {
+  return new Peer(getHostPeerId(roomId), PEER_CONFIG);
+}
+
+export function createViewerPeer(): Peer {
+  return new Peer(PEER_CONFIG);
+}
+
+export function callHost(
+  viewerPeer: Peer,
+  roomId: string,
+  onStream: (remoteStream: MediaStream) => void,
+  onError?: (err: unknown) => void
+): MediaConnection | null {
+  if (viewerPeer.destroyed) {
+    onError?.(new Error('Viewer peer has already been destroyed.'));
     return null;
   }
 
-  const keywords =
-    targetFacing === "user"
-      ? ["front", "user", "selfie", "facetime"]
-      : ["back", "rear", "environment"];
+  let cleanupDummyStream: (() => void) | null = null;
 
-  const matched = videoDevices.find((d) => {
-    if (d.deviceId === currentDeviceId) return false;
-    const label = (d.label ?? "").toLowerCase();
-    return keywords.some((kw) => label.includes(kw));
-  });
+  try {
+    const { stream: dummyStream, cleanup } = createDummyStream();
+    cleanupDummyStream = cleanup;
 
-  if (matched) {
-    return matched.deviceId;
+    const call = viewerPeer.call(getHostPeerId(roomId), dummyStream);
+    if (!call) {
+      cleanup();
+      return null;
+    }
+
+    call.on('stream', (remoteStream) => {
+      onStream(remoteStream);
+    });
+
+    call.on('close', () => {
+      cleanup();
+    });
+
+    call.on('error', (err) => {
+      cleanup();
+      onError?.(err);
+    });
+
+    return call;
+  } catch (err) {
+    cleanupDummyStream?.();
+    onError?.(err);
+    return null;
   }
-
-  const other = videoDevices.find((d) => d.deviceId !== currentDeviceId);
-  return other ? other.deviceId : null;
-}
-
-export function shouldRecoverMediaTrack(
-  isSharing: boolean,
-  isVisible: boolean,
-  readyState: MediaStreamTrackState | null
-): boolean {
-  if (!isSharing || !isVisible) {
-    return false;
-  }
-  return readyState !== "live";
 }
